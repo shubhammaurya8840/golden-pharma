@@ -1,0 +1,307 @@
+import React, { useState } from 'react';
+import { TODAY, daysUntil, fmtINR, getBatchTotalBase, getExpiryStatus, isDLExpired, round2 } from '../utils/pharmaMath';
+
+export default function OverviewPage({
+  db,
+  activeShop,
+  user,
+  isDayEndLocked,
+  pendingLockReason,
+  onNavigate,
+  onOpenDoc,
+  onOpenPayment
+}) {
+  const isAdmin = user.role === 'ADMIN';
+  const [histMode, setHistMode] = useState('sales'); // 'sales' | 'purchases'
+  const shopBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id);
+  const shopInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id && i.status !== 'REVERSED');
+  const shopPurchases = db.purchases.filter(p => p.shop_id === activeShop.shop_id);
+
+  let totalSaleableBase = 0;
+  let totalCostValue = 0;
+  let sealedCartonsTotal = 0;
+  const expiryAlerts = [];
+
+  shopBatches.forEach(b => {
+    const med = db.medicines.find(m => m.id === b.medicine_id);
+    if (!med) return;
+    const base = getBatchTotalBase(b, med);
+    const st = getExpiryStatus(b.expiry_date);
+
+    if (base > 0 && (st.code === 'EXPIRED' || st.code === 'NEAR')) {
+      expiryAlerts.push({ batch: b, med, base, st });
+    }
+    if (st.code !== 'EXPIRED' && base > 0) {
+      totalSaleableBase += base;
+      sealedCartonsTotal += b.sealed_cartons;
+      totalCostValue = round2(totalCostValue + base * (b.cost_per_base || 0));
+    }
+  });
+
+  const lowStockMeds = db.medicines.filter(med => {
+    const validBase = shopBatches
+      .filter(b => b.medicine_id === med.id && getExpiryStatus(b.expiry_date).code !== 'EXPIRED')
+      .reduce((s, b) => s + getBatchTotalBase(b, med), 0);
+    return validBase < med.min_base_qty;
+  });
+
+  const todaySales = shopInvoices.filter(i => i.date === TODAY);
+  const todaySalesVal = todaySales.reduce((s, i) => s + i.total, 0);
+
+  const totalReceivable = db.parties
+    .filter(p => p.type === 'Customer' && p.currentBalance > 0)
+    .reduce((s, p) => s + p.currentBalance, 0);
+  const totalPayable = db.parties
+    .filter(p => p.type === 'Supplier' && p.currentBalance > 0)
+    .reduce((s, p) => s + p.currentBalance, 0);
+
+  const overdueInvoices = shopInvoices.filter(inv => {
+    const unpaid = inv.total - (inv.paid || 0);
+    return unpaid > 0 && daysUntil(inv.due_date) < 0;
+  });
+
+  const pendingQuarantine = db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id && q.status === 'QUARANTINE');
+  const pendingCancels = db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING');
+  const auditLosses = db.blind_audits.filter(a => a.shop_id === activeShop.shop_id && a.total_loss_value > 0);
+  const mismatchClosings = db.day_closings.filter(c => c.shop_id === activeShop.shop_id && c.status === 'MISMATCHED');
+
+  const redFlags = [];
+  if (isDayEndLocked) {
+    redFlags.push({ label: 'Day-End Lock Active', detail: pendingLockReason, action: () => onNavigate('closings', { subTab: 'closing' }), btn: 'Resolve Closing' });
+  }
+  if (mismatchClosings.length > 0) {
+    redFlags.push({ label: 'Cash / UPI Mismatch', detail: `${mismatchClosings.length} day closing requires Admin review.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Review' });
+  }
+  if (auditLosses.length > 0) {
+    const lossSum = auditLosses.reduce((s, a) => s + a.total_loss_value, 0);
+    redFlags.push({ label: 'Blind Audit Shortage', detail: `Shortage loss detected: ${fmtINR(lossSum)}`, action: () => onNavigate('returns'), btn: 'View Audit' });
+  }
+  if (pendingCancels.length > 0) {
+    redFlags.push({ label: 'Cancel / Reversal Queue', detail: `${pendingCancels.length} pending request(s) awaiting Admin approval.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Approval Queue' });
+  }
+  if (pendingQuarantine.length > 0) {
+    redFlags.push({ label: 'Quarantine Stock', detail: `${pendingQuarantine.length} returned batch item(s) awaiting inspection.`, action: () => onNavigate('inventory', { subTab: 'quarantine' }), btn: 'Inspect' });
+  }
+  if (overdueInvoices.length > 0) {
+    redFlags.push({ label: '15-Day Payment Overdue', detail: `${overdueInvoices.length} customer invoice(s) past credit term.`, action: () => onNavigate('parties'), btn: 'Send Reminder' });
+  }
+
+  return (
+    <div className="container stack-lg">
+      {/* KPI Cards */}
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <div className="kpi-label">Stock Available</div>
+          <div className="kpi-val">{totalSaleableBase.toLocaleString('en-IN')} <span style={{ fontSize: 12, fontWeight: 500 }} className="muted">Tabs/Caps</span></div>
+          <div className="kpi-sub">
+            {isAdmin
+              ? `${db.medicines.length} Medicines · Cost ${fmtINR(totalCostValue)}`
+              : `${db.medicines.length} Medicines in stock`}
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-label">Today's Sales</div>
+          <div className="kpi-val text-accent">{fmtINR(todaySalesVal)}</div>
+          <div className="kpi-sub">{todaySales.length} bill{todaySales.length === 1 ? '' : 's'} today ({TODAY})</div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-label">Receivable / Payable</div>
+          <div className="kpi-val">{fmtINR(totalReceivable)}</div>
+          <div className="kpi-sub">Supplier Payable: {fmtINR(totalPayable)}</div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-label">Stock &amp; Expiry Alerts</div>
+          <div className="kpi-val text-danger">{expiryAlerts.length} <span style={{ fontSize: 12, fontWeight: 500 }} className="muted">Batches</span></div>
+          <div className="kpi-sub">
+            {lowStockMeds.length} Low Stock · {db.parties.filter(p => p.type === 'Customer' && isDLExpired(p.dlExpiry)).length} Expired DL
+          </div>
+        </div>
+      </div>
+
+      {/* Alerts */}
+      {redFlags.length > 0 && (
+        <div className="glass-panel">
+          <div className="panel-head">
+            <h2 className="panel-title">Alerts &amp; Pending Actions</h2>
+            <span className="badge badge--danger">{redFlags.length} Active</span>
+          </div>
+          <div className="panel-pad stack-sm">
+            {redFlags.map((flag, i) => (
+              <div key={i} className="notice notice--warn">
+                <div>
+                  <strong>{flag.label}:</strong> {flag.detail}
+                </div>
+                <button type="button" className="btn btn-glass btn--xs" onClick={flag.action}>
+                  {flag.btn}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Two Tables */}
+      <div className="grid-2">
+        <div className="glass-panel">
+          <div className="panel-head" style={{ flexWrap: 'wrap' }}>
+            <div className="seg-group">
+              <button type="button" className={`seg-btn ${histMode === 'sales' ? 'active' : ''}`} onClick={() => setHistMode('sales')}>
+                Sales History ({shopInvoices.length})
+              </button>
+              {isAdmin && (
+                <button type="button" className={`seg-btn ${histMode === 'purchases' ? 'active' : ''}`} onClick={() => setHistMode('purchases')}>
+                  Purchase History ({shopPurchases.length})
+                </button>
+              )}
+            </div>
+            <button type="button" className="btn-link" onClick={() => onNavigate(histMode === 'sales' ? 'sales' : 'purchase')}>
+              {histMode === 'sales' ? 'All Sales →' : 'All Purchases →'}
+            </button>
+          </div>
+          <div className="table-wrap">
+            {histMode === 'sales' ? (
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>Bill #</th>
+                    <th>Customer &amp; Medicines Sold</th>
+                    <th>Status</th>
+                    <th className="num">Amount</th>
+                    <th className="num">Invoice</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shopInvoices.length === 0 ? (
+                    <tr><td colSpan={5} className="empty-cell">No sales bills recorded yet.</td></tr>
+                  ) : (
+                    shopInvoices.slice(0, 6).map(inv => {
+                      const overdue = inv.total - (inv.paid || 0) > 0 && daysUntil(inv.due_date) < 0;
+                      const summary = inv.items.length === 1
+                        ? inv.items[0].medicine_name
+                        : `${inv.items[0]?.medicine_name || 'Item'} +${inv.items.length - 1} more`;
+                      return (
+                        <tr key={inv.id}>
+                          <td data-label="Bill #">
+                            <div className="mono cell-title">{inv.id}</div>
+                            <div className="cell-sub">{inv.date}</div>
+                          </td>
+                          <td data-label="Customer">
+                            <div className="cell-title">{inv.party_name}</div>
+                            <div className="cell-sub">{summary}</div>
+                          </td>
+                          <td data-label="Status">
+                            {overdue
+                              ? <span className="badge badge--danger">Overdue</span>
+                              : <span className="badge badge--ok">{inv.paid >= inv.total ? 'Paid' : 'Credit'}</span>}
+                          </td>
+                          <td data-label="Amount" className="num cell-title">{fmtINR(inv.total)}</td>
+                          <td data-label="Invoice" className="num">
+                            <button type="button" className="btn btn-tint btn--xs" onClick={() => onOpenDoc({ ...inv, docType: 'SALE' })}>
+                              View
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            ) : (
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>Pur # / Sup Inv</th>
+                    <th>Supplier &amp; Medicines Bought</th>
+                    <th className="num">Total</th>
+                    <th className="num">Voucher</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shopPurchases.length === 0 ? (
+                    <tr><td colSpan={4} className="empty-cell">No supplier purchases yet.</td></tr>
+                  ) : (
+                    shopPurchases.slice(0, 6).map(p => {
+                      const summary = p.items.length === 1
+                        ? p.items[0].medicine_name
+                        : `${p.items[0]?.medicine_name || 'Item'} +${p.items.length - 1} more`;
+                      return (
+                        <tr key={p.id}>
+                          <td data-label="Pur #">
+                            <div className="mono cell-title">{p.id}</div>
+                            <div className="cell-sub mono">{p.date}</div>
+                          </td>
+                          <td data-label="Supplier">
+                            <div className="cell-title">{p.supplier_name}</div>
+                            <div className="cell-sub">{summary}</div>
+                          </td>
+                          <td data-label="Total" className="num cell-title">{fmtINR(p.total)}</td>
+                          <td data-label="Voucher" className="num">
+                            <button type="button" className="btn btn-tint btn--xs" onClick={() => onOpenDoc({ ...p, docType: 'PURCHASE' })}>
+                              View
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+
+        <div className="glass-panel">
+          <div className="panel-head">
+            <h2 className="panel-title">Expiry &amp; Low Stock Watch</h2>
+            <button type="button" className="btn-link" onClick={() => onNavigate('inventory')}>Open Inventory</button>
+          </div>
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Medicine / Rack</th>
+                  <th>Batch</th>
+                  <th>Stock (Base)</th>
+                  <th className="num">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {expiryAlerts.length === 0 && lowStockMeds.length === 0 ? (
+                  <tr><td colSpan={4} className="empty-cell">All batches and stock levels are healthy.</td></tr>
+                ) : (
+                  <>
+                    {expiryAlerts.map(({ batch, med, base, st }) => (
+                      <tr key={batch.id}>
+                        <td data-label="Medicine">
+                          <div className="cell-title">{med.name}</div>
+                          <div className="cell-sub mono">{med.rack_id} · Exp {batch.expiry_date}</div>
+                        </td>
+                        <td data-label="Batch" className="mono">{batch.batch_no}</td>
+                        <td data-label="Stock" className="num">{base}</td>
+                        <td data-label="Status" className="num"><span className={`badge ${st.badge}`}>{st.label}</span></td>
+                      </tr>
+                    ))}
+                    {lowStockMeds.map(med => (
+                      <tr key={med.id}>
+                        <td data-label="Medicine">
+                          <div className="cell-title">{med.name}</div>
+                          <div className="cell-sub mono">{med.rack_id} · Min {med.min_base_qty} {med.base_unit}s</div>
+                        </td>
+                        <td data-label="Batch" className="muted">All Batches</td>
+                        <td data-label="Stock" className="num text-warn">Low</td>
+                        <td data-label="Status" className="num"><span className="badge badge--warn">Low Stock</span></td>
+                      </tr>
+                    ))}
+                  </>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

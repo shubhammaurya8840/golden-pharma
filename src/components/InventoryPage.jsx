@@ -1,0 +1,874 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  TODAY,
+  fmtINR,
+  formatBaseBreakdown,
+  getBatchTotalBase,
+  getExpiryStatus,
+  tabsPerCarton
+} from '../utils/pharmaMath';
+import { printElementNode } from '../utils/printDoc';
+import PrintHeader from './PrintHeader';
+
+export default function InventoryPage({
+  db,
+  activeShop,
+  user,
+  initialView,
+  onClearExpired,
+  onInspectQuarantine,
+  onOpenAddMedicine,
+  onOpenEditMedicine
+}) {
+  const isAdmin = user.role === 'ADMIN';
+  const [view, setView] = useState(initialView || 'batches'); // 'batches' | 'master' | 'ledger' | 'quarantine'
+  const [filter, setFilter] = useState('all'); // 'all' | 'low' | 'near' | 'expired'
+  const [search, setSearch] = useState('');
+  const [inspectMed, setInspectMed] = useState(null);
+  const stockPrintRef = useRef(null);
+  const medPrintRef = useRef(null);
+
+  useEffect(() => {
+    if (initialView) setView(initialView);
+  }, [initialView]);
+
+  const shopBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id);
+  const shopQuarantine = db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id);
+  const shopLedger = db.stock_ledger.filter(s => s.shop_id === activeShop.shop_id);
+
+  const rows = shopBatches
+    .map(b => {
+      const med = db.medicines.find(m => m.id === b.medicine_id);
+      if (!med) return null;
+      const totalBase = getBatchTotalBase(b, med);
+      const st = getExpiryStatus(b.expiry_date);
+      const medTotalValid = shopBatches
+        .filter(x => x.medicine_id === med.id && getExpiryStatus(x.expiry_date).code !== 'EXPIRED')
+        .reduce((s, x) => s + getBatchTotalBase(x, med), 0);
+      const isLow = medTotalValid < med.min_base_qty;
+      return { b, med, totalBase, st, isLow };
+    })
+    .filter(Boolean)
+    .filter(r => r.totalBase > 0);
+
+  const filteredBatches = rows.filter(r => {
+    const q = search.trim().toLowerCase();
+    const ok = !q ||
+      r.med.name.toLowerCase().includes(q) ||
+      r.med.rack_id.toLowerCase().includes(q) ||
+      r.b.batch_no.toLowerCase().includes(q) ||
+      (r.med.barcode && r.med.barcode.toLowerCase().includes(q));
+    if (!ok) return false;
+    if (filter === 'low') return r.isLow;
+    if (filter === 'near') return r.st.code === 'NEAR';
+    if (filter === 'expired') return r.st.code === 'EXPIRED';
+    return true;
+  });
+
+  return (
+    <div className="container stack-md">
+      <div className="toolbar">
+        <div className="seg-group">
+          <button type="button" className={`seg-btn ${view === 'batches' ? 'active' : ''}`} onClick={() => setView('batches')}>
+            Batch Stock ({rows.length})
+          </button>
+          <button type="button" className={`seg-btn ${view === 'master' ? 'active' : ''}`} onClick={() => setView('master')}>
+            Medicines ({db.medicines.length})
+          </button>
+          <button type="button" className={`seg-btn ${view === 'quarantine' ? 'active' : ''}`} onClick={() => setView('quarantine')}>
+            Quarantine ({shopQuarantine.filter(q => q.status === 'QUARANTINE').length})
+          </button>
+          <button type="button" className={`seg-btn ${view === 'ledger' ? 'active' : ''}`} onClick={() => setView('ledger')}>
+            Stock Ledger
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-glass btn--sm" onClick={() => printElementNode(stockPrintRef.current)}>
+            Print
+          </button>
+          {isAdmin && (
+            <button type="button" className="btn btn-primary btn--sm" onClick={onOpenAddMedicine}>
+              + Add Medicine
+            </button>
+          )}
+        </div>
+      </div>
+
+      {view === 'batches' && (
+        <>
+          <div className="toolbar">
+            <div className="pill-group">
+              {[
+                ['all', `All (${rows.length})`],
+                ['low', `Low Stock (${rows.filter(r => r.isLow).length})`],
+                ['near', `Near Expiry 60d (${rows.filter(r => r.st.code === 'NEAR').length})`],
+                ['expired', `Expired (${rows.filter(r => r.st.code === 'EXPIRED').length})`]
+              ].map(([id, lbl]) => (
+                <button key={id} type="button" className={`pill-btn ${filter === id ? 'active' : ''}`} onClick={() => setFilter(id)}>
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            <div style={{ flex: '1 1 220px', maxWidth: 280 }}>
+              <input
+                type="text"
+                className="input input--sm"
+                placeholder="Search medicine, batch, rack..."
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {(() => {
+            const showDisposeCol = isAdmin && filteredBatches.some(r => r.st.code === 'EXPIRED');
+            return (
+              <div className="glass-panel">
+                <div className="table-wrap">
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th>Medicine</th>
+                        <th>Batch &amp; Expiry</th>
+                        <th className="num">Stock</th>
+                        <th className="num">PTS / Tab</th>
+                        {showDisposeCol && <th className="num">Action</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredBatches.length === 0 ? (
+                        <tr><td colSpan={showDisposeCol ? 5 : 4} className="empty-cell">No batches found for current filter.</td></tr>
+                      ) : (
+                        filteredBatches.map(({ b, med, totalBase, st, isLow }) => (
+                          <tr key={b.id}>
+                            <td data-label="Medicine">
+                              <button
+                                type="button"
+                                className="btn-link cell-title"
+                                style={{ textAlign: 'left', padding: 0 }}
+                                onClick={() => setInspectMed(med)}
+                              >
+                                {med.name}
+                              </button>
+                              <div className="cell-sub mono">{med.rack_id}</div>
+                            </td>
+                            <td data-label="Batch & Expiry">
+                              <div className="mono cell-title">{b.batch_no}</div>
+                              <div className="cell-sub">{b.expiry_date} <span className={`badge ${st.badge}`}>{st.label}</span></div>
+                            </td>
+                            <td data-label="Stock" className={`num ${isLow ? 'text-danger' : ''}`}>
+                              <div className="cell-title">{formatBaseBreakdown(totalBase, med)}</div>
+                              <div className="cell-sub">{totalBase.toLocaleString('en-IN')} {med.base_unit}s{isLow ? ' · Low' : ''}</div>
+                            </td>
+                            <td data-label="PTS / Tab" className="num">
+                              <div className="cell-title">{fmtINR(b.pts_per_base)}</div>
+                              {isAdmin && <div className="cell-sub">Cost {fmtINR(b.cost_per_base)}</div>}
+                            </td>
+                            {showDisposeCol && (
+                              <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
+                                {st.code === 'EXPIRED' ? (
+                                  <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onClearExpired(b.id)}>
+                                    Dispose
+                                  </button>
+                                ) : (
+                                  <span className="muted">—</span>
+                                )}
+                              </td>
+                            )}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
+        </>
+      )}
+
+      {view === 'master' && (
+        <div className="glass-panel">
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Medicine</th>
+                  <th>Rack</th>
+                  <th>Pack</th>
+                  <th className="num">PTR / MRP</th>
+                  {isAdmin && <th className="num">Edit</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {db.medicines.map(m => (
+                  <tr key={m.id} onClick={() => setInspectMed(m)} style={{ cursor: 'pointer' }}>
+                    <td data-label="Medicine">
+                      <div className="cell-title" style={{ color: 'var(--accent)' }}>{m.name}</div>
+                      <div className="cell-sub">{m.brand}</div>
+                    </td>
+                    <td data-label="Rack" className="mono cell-title">{m.rack_id}</td>
+                    <td data-label="Pack" className="mono">
+                      1C = {m.strips_per_box}S × {m.tabs_per_strip}T
+                    </td>
+                    <td data-label="PTR / MRP" className="num cell-title">
+                      {fmtINR(m.ptr_per_strip)}
+                      <div className="cell-sub">MRP {fmtINR(m.mrp_per_strip)}</div>
+                    </td>
+                    {isAdmin && (
+                      <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
+                        <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenEditMedicine(m)}>Edit</button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {view === 'quarantine' && (
+        <div className="glass-panel">
+          <div className="panel-head">
+            <h2 className="panel-title">Quarantine Returned Stock ({activeShop.shortName})</h2>
+          </div>
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Return ID / Inv</th>
+                  <th>Customer</th>
+                  <th>Medicine &amp; Batch</th>
+                  <th className="num">Qty (Base)</th>
+                  <th className="num">Credit Value</th>
+                  <th>Status</th>
+                  {isAdmin && <th className="num">Inspection</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {shopQuarantine.length === 0 ? (
+                  <tr><td colSpan={isAdmin ? 7 : 6} className="empty-cell">No items in quarantine.</td></tr>
+                ) : (
+                  shopQuarantine.map(q => (
+                    <tr key={q.id}>
+                      <td data-label="Return / Inv" className="mono cell-title">{q.return_id}<div className="cell-sub">{q.sales_invoice_id}</div></td>
+                      <td data-label="Customer">{q.party_name}</td>
+                      <td data-label="Medicine">
+                        <div className="cell-title">{q.medicine_name}</div>
+                        <div className="cell-sub mono">{q.batch_no} · {q.reason}</div>
+                      </td>
+                      <td data-label="Qty (Base)" className="num cell-title">{q.qty_base}</td>
+                      <td data-label="Credit" className="num">{fmtINR(q.credit_amount)}</td>
+                      <td data-label="Status">
+                        <span className={`badge ${q.status === 'QUARANTINE' ? 'badge--warn' : q.status === 'APPROVED_RESTOCK' ? 'badge--ok' : 'badge--danger'}`}>
+                          {q.status}
+                        </span>
+                      </td>
+                      {isAdmin && (
+                        <td data-label="Inspection" className="num" style={{ whiteSpace: 'nowrap' }}>
+                          {q.status === 'QUARANTINE' ? (
+                            <div style={{ display: 'inline-flex', gap: 6 }}>
+                              <button type="button" className="btn btn-tint btn--xs" onClick={() => onInspectQuarantine(q.id, true)}>
+                                Approve
+                              </button>
+                              <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onInspectQuarantine(q.id, false)}>
+                                Reject
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="muted">Reviewed</span>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {view === 'ledger' && (
+        <div className="glass-panel">
+          <div className="panel-head">
+            <h2 className="panel-title">Immutable Per-Tablet Stock Ledger ({activeShop.shop_id})</h2>
+          </div>
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Ref Doc</th>
+                  <th>Medicine &amp; Batch</th>
+                  <th className="num">In (Base)</th>
+                  <th className="num">Out (Base)</th>
+                  <th className="num">Balance (Base)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shopLedger.length === 0 ? (
+                  <tr><td colSpan={6} className="empty-cell">No stock ledger entries yet.</td></tr>
+                ) : (
+                  shopLedger.map(l => (
+                    <tr key={l.id}>
+                      <td data-label="Date" className="secondary">{l.date}</td>
+                      <td data-label="Ref Doc" className="mono cell-title">{l.ref_doc}</td>
+                      <td data-label="Medicine">
+                        <div className="cell-title">{l.medicine_name}</div>
+                        <div className="cell-sub mono">{l.batch_no}</div>
+                      </td>
+                      <td data-label="In" className="num text-ok">{l.qty_in_base > 0 ? `+${l.qty_in_base}` : '—'}</td>
+                      <td data-label="Out" className="num text-danger">{l.qty_out_base > 0 ? `-${l.qty_out_base}` : '—'}</td>
+                      <td data-label="Balance" className="num cell-title">{l.balance_base}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Medicine 360° Stock & History Modal */}
+      {inspectMed && (() => {
+        const med = db.medicines.find(x => x.id === inspectMed.id) || inspectMed;
+        const tpc = tabsPerCarton(med);
+        const medBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id && b.medicine_id === med.id);
+        const validBaseStock = medBatches
+          .filter(b => getExpiryStatus(b.expiry_date).code !== 'EXPIRED')
+          .reduce((s, b) => s + getBatchTotalBase(b, med), 0);
+
+        const purchaseHistory = [];
+        let totalPurStrips = 0;
+        let totalPurAmount = 0;
+        db.purchases
+          .filter(p => p.shop_id === activeShop.shop_id)
+          .forEach(p => {
+            (p.items || []).forEach(it => {
+              if (it.medicine_id === med.id || it.medicine_name === med.name) {
+                const strQty = (it.received_strips || 0) + (it.free_strips || 0);
+                totalPurStrips += strQty;
+                totalPurAmount += it.amount || 0;
+                purchaseHistory.push({
+                  date: p.date,
+                  id: p.id,
+                  supplier: p.supplier_name,
+                  batch_no: it.batch_no,
+                  rec: it.received_strips || 0,
+                  free: it.free_strips || 0,
+                  rate: it.rate_per_strip || 0,
+                  amount: it.amount || 0
+                });
+              }
+            });
+          });
+
+        const salesHistory = [];
+        let totalSoldBase = 0;
+        let totalSoldAmount = 0;
+        db.sales_invoices
+          .filter(inv => inv.shop_id === activeShop.shop_id && inv.status !== 'REVERSED')
+          .forEach(inv => {
+            (inv.items || []).forEach(it => {
+              if (it.medicine_id === med.id || it.medicine_name === med.name) {
+                totalSoldBase += it.base_qty || 0;
+                totalSoldAmount += it.amount || 0;
+                salesHistory.push({
+                  date: inv.date,
+                  id: inv.id,
+                  customer: inv.party_name,
+                  batch_no: it.batch_no,
+                  base_qty: it.base_qty || 0,
+                  rate_per_base: it.rate_per_base || 0,
+                  amount: it.amount || 0
+                });
+              }
+            });
+          });
+
+        const medBatchIds = new Set(medBatches.map(b => b.id));
+        const recentLedger = db.stock_ledger
+          .filter(l => l.shop_id === activeShop.shop_id && (medBatchIds.has(l.batch_id) || l.medicine_name === med.name))
+          .slice(0, 12);
+
+        return (
+          <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setInspectMed(null); }}>
+            <div className="modal" style={{ maxWidth: 820 }}>
+              <div className="modal-head">
+                <div>
+                  <h3 className="panel-title">{med.name}</h3>
+                  <div className="cell-sub mono">
+                    {med.brand} · Rack {med.rack_id} · HSN {med.hsn} · GST {med.gst_rate}% · 1C={med.strips_per_box}S ({tpc} {med.base_unit}s)
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-glass btn--xs"
+                    onClick={() => printElementNode(medPrintRef.current)}
+                  >
+                    Print
+                  </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      className="btn btn-glass btn--xs"
+                      onClick={() => {
+                        setInspectMed(null);
+                        onOpenEditMedicine(med);
+                      }}
+                    >
+                      Edit Master
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-glass btn--xs" onClick={() => setInspectMed(null)}>Close</button>
+                </div>
+              </div>
+
+              <div className="modal-body stack-md" style={{ maxHeight: '78vh', overflowY: 'auto' }}>
+                <div className="kpi-grid">
+                  <div className="kpi-card">
+                    <div className="kpi-label">Saleable Stock</div>
+                    <div className="kpi-val">{validBaseStock.toLocaleString('en-IN')}</div>
+                    <div className="kpi-sub">
+                      {Math.floor(validBaseStock / med.tabs_per_strip)} Str · Min Alert {med.min_base_qty}
+                    </div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label">Total Purchased</div>
+                    <div className="kpi-val text-accent">{totalPurStrips} Str</div>
+                    <div className="kpi-sub">{fmtINR(totalPurAmount)} across {purchaseHistory.length} bill(s)</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label">Total Sold</div>
+                    <div className="kpi-val">{totalSoldBase.toLocaleString('en-IN')} {med.base_unit}s</div>
+                    <div className="kpi-sub">
+                      {(totalSoldBase / med.tabs_per_strip).toFixed(1)} Str · {fmtINR(totalSoldAmount)}
+                    </div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label">Standard Pricing</div>
+                    <div className="kpi-val">{fmtINR(med.ptr_per_strip)}</div>
+                    <div className="kpi-sub">PTR / Strip · MRP {fmtINR(med.mrp_per_strip)}</div>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="label" style={{ marginBottom: 6 }}>Active Batches ({medBatches.length})</div>
+                  <div className="table-wrap">
+                    <table className="tbl">
+                      <thead>
+                        <tr>
+                          <th>Batch</th>
+                          <th>Expiry</th>
+                          <th className="num">Stock</th>
+                          <th className="num">Base Tabs</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {medBatches.length === 0 ? (
+                          <tr><td colSpan={4} className="empty-cell">No batches currently in inventory.</td></tr>
+                        ) : (
+                          medBatches.map(b => {
+                            const st = getExpiryStatus(b.expiry_date);
+                            const tot = getBatchTotalBase(b, med);
+                            return (
+                              <tr key={b.id}>
+                                <td data-label="Batch" className="mono cell-title">{b.batch_no}</td>
+                                <td data-label="Expiry">{b.expiry_date} <span className={`badge ${st.badge}`}>{st.label}</span></td>
+                                <td data-label="Stock" className="num">{formatBaseBreakdown(tot, med)}</td>
+                                <td data-label="Base Tabs" className="num cell-title">{tot}</td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="grid-2">
+                  <div>
+                    <div className="label" style={{ marginBottom: 6 }}>Purchased From Suppliers ({purchaseHistory.length})</div>
+                    <div className="table-wrap">
+                      <table className="tbl">
+                        <thead>
+                          <tr>
+                            <th>Supplier &amp; Date</th>
+                            <th>Batch</th>
+                            <th className="num">Strips</th>
+                            <th className="num">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {purchaseHistory.length === 0 ? (
+                            <tr><td colSpan={4} className="empty-cell">No purchase records yet.</td></tr>
+                          ) : (
+                            purchaseHistory.map((r, i) => (
+                              <tr key={i}>
+                                <td data-label="Supplier">
+                                  <div className="cell-title">{r.supplier}</div>
+                                  <div className="cell-sub mono">{r.date} · {r.id}</div>
+                                </td>
+                                <td data-label="Batch" className="mono">{r.batch_no}</td>
+                                <td data-label="Strips" className="num">{r.rec}{r.free > 0 ? `+${r.free}` : ''} Str</td>
+                                <td data-label="Amount" className="num cell-title">{fmtINR(r.amount)}</td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="label" style={{ marginBottom: 6 }}>Sold To Customers ({salesHistory.length})</div>
+                    <div className="table-wrap">
+                      <table className="tbl">
+                        <thead>
+                          <tr>
+                            <th>Customer &amp; Date</th>
+                            <th>Batch</th>
+                            <th className="num">Qty ({med.base_unit})</th>
+                            <th className="num">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {salesHistory.length === 0 ? (
+                            <tr><td colSpan={4} className="empty-cell">No customer sales yet.</td></tr>
+                          ) : (
+                            salesHistory.map((r, i) => (
+                              <tr key={i}>
+                                <td data-label="Customer">
+                                  <div className="cell-title">{r.customer}</div>
+                                  <div className="cell-sub mono">{r.date} · {r.id}</div>
+                                </td>
+                                <td data-label="Batch" className="mono">{r.batch_no}</td>
+                                <td data-label="Qty" className="num">{r.base_qty} ({(r.base_qty / med.tabs_per_strip).toFixed(1)} Str)</td>
+                                <td data-label="Amount" className="num cell-title">{fmtINR(r.amount)}</td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="label" style={{ marginBottom: 6 }}>Recent Stock Movements</div>
+                  <div className="table-wrap">
+                    <table className="tbl">
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th>Ref Doc</th>
+                          <th>Batch</th>
+                          <th className="num">In</th>
+                          <th className="num">Out</th>
+                          <th className="num">Balance</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {recentLedger.length === 0 ? (
+                          <tr><td colSpan={6} className="empty-cell">No ledger movements logged yet.</td></tr>
+                        ) : (
+                          recentLedger.map(l => (
+                            <tr key={l.id}>
+                              <td data-label="Date" className="secondary">{l.date}</td>
+                              <td data-label="Ref Doc" className="mono cell-title">{l.ref_doc}</td>
+                              <td data-label="Batch" className="mono">{l.batch_no}</td>
+                              <td data-label="In" className="num text-ok">{l.qty_in_base > 0 ? `+${l.qty_in_base}` : '—'}</td>
+                              <td data-label="Out" className="num text-danger">{l.qty_out_base > 0 ? `-${l.qty_out_base}` : '—'}</td>
+                              <td data-label="Balance" className="num cell-title">{l.balance_base}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              {/* Hidden Unified A4 Print Sheet for Medicine Report */}
+              <div ref={medPrintRef} className="print-only-sheet invoice-sheet">
+                <PrintHeader
+                  shopId={activeShop.shop_id}
+                  title="Medicine Stock & Movement Report"
+                  docNo={med.rack_id}
+                  date={TODAY}
+                  extraLines={[`HSN: ${med.hsn} · GST: ${med.gst_rate}%`]}
+                />
+
+                <div className="inv-party-box">
+                  <div>
+                    <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: '#64748B' }}>Medicine</div>
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>{med.name}</div>
+                    <div style={{ color: '#475569' }}>{med.brand} · 1C = {med.strips_per_box}S ({tpc} {med.base_unit}s)</div>
+                    <div className="mono" style={{ fontSize: 11 }}>Barcode: {med.barcode || '—'} · Rack: {med.rack_id}</div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: '#64748B' }}>Saleable Stock</div>
+                    <div style={{ fontWeight: 700, fontSize: 14 }}>{formatBaseBreakdown(validBaseStock, med)}</div>
+                    <div style={{ fontSize: 11, color: '#475569' }}>PTR {fmtINR(med.ptr_per_strip)} · MRP {fmtINR(med.mrp_per_strip)}</div>
+                  </div>
+                </div>
+
+                <div className="inv-summary-strip">
+                  <div className="inv-summary-box">
+                    <div style={{ fontSize: 10, color: '#64748B' }}>Total Stock</div>
+                    <strong>{validBaseStock.toLocaleString('en-IN')} {med.base_unit}s</strong>
+                  </div>
+                  <div className="inv-summary-box">
+                    <div style={{ fontSize: 10, color: '#64748B' }}>Purchased</div>
+                    <strong>{totalPurStrips} Str ({fmtINR(totalPurAmount)})</strong>
+                  </div>
+                  <div className="inv-summary-box">
+                    <div style={{ fontSize: 10, color: '#64748B' }}>Sold</div>
+                    <strong>{totalSoldBase} Base ({fmtINR(totalSoldAmount)})</strong>
+                  </div>
+                  <div className="inv-summary-box">
+                    <div style={{ fontSize: 10, color: '#64748B' }}>Min Alert</div>
+                    <strong>{med.min_base_qty} {med.base_unit}s</strong>
+                  </div>
+                </div>
+
+                <div style={{ fontWeight: 700, fontSize: 11, marginBottom: 4 }}>Active Batches</div>
+                <table className="inv-table">
+                  <thead>
+                    <tr>
+                      <th>Batch</th>
+                      <th>Expiry</th>
+                      <th className="num">Stock</th>
+                      <th className="num">Base Tabs</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {medBatches.length === 0 ? (
+                      <tr><td colSpan={4} style={{ textAlign: 'center' }}>No active batches.</td></tr>
+                    ) : (
+                      medBatches.map(b => {
+                        const tot = getBatchTotalBase(b, med);
+                        return (
+                          <tr key={b.id}>
+                            <td className="mono">{b.batch_no}</td>
+                            <td>{b.expiry_date}</td>
+                            <td className="num">{formatBaseBreakdown(tot, med)}</td>
+                            <td className="num" style={{ fontWeight: 700 }}>{tot}</td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+
+                {purchaseHistory.length > 0 && (
+                  <>
+                    <div style={{ fontWeight: 700, fontSize: 11, marginBottom: 4 }}>Purchased From Suppliers</div>
+                    <table className="inv-table">
+                      <thead>
+                        <tr>
+                          <th>Date / Ref</th>
+                          <th>Supplier</th>
+                          <th>Batch</th>
+                          <th className="num">Strips</th>
+                          <th className="num">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {purchaseHistory.map((r, i) => (
+                          <tr key={i}>
+                            <td className="mono">{r.date} · {r.id}</td>
+                            <td>{r.supplier}</td>
+                            <td className="mono">{r.batch_no}</td>
+                            <td className="num">{r.rec}{r.free > 0 ? `+${r.free}F` : ''} Str</td>
+                            <td className="num" style={{ fontWeight: 700 }}>{fmtINR(r.amount)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                )}
+
+                {salesHistory.length > 0 && (
+                  <>
+                    <div style={{ fontWeight: 700, fontSize: 11, marginBottom: 4 }}>Sold To Customers</div>
+                    <table className="inv-table">
+                      <thead>
+                        <tr>
+                          <th>Date / Ref</th>
+                          <th>Customer</th>
+                          <th>Batch</th>
+                          <th className="num">Qty ({med.base_unit})</th>
+                          <th className="num">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {salesHistory.map((r, i) => (
+                          <tr key={i}>
+                            <td className="mono">{r.date} · {r.id}</td>
+                            <td>{r.customer}</td>
+                            <td className="mono">{r.batch_no}</td>
+                            <td className="num">{r.base_qty} ({(r.base_qty / med.tabs_per_strip).toFixed(1)} Str)</td>
+                            <td className="num" style={{ fontWeight: 700 }}>{fmtINR(r.amount)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 18, fontSize: 11, color: '#475569' }}>
+                  <div>Generated on {TODAY}</div>
+                  <div style={{ fontWeight: 600, color: '#0F172A' }}>For {activeShop.name} — Authorized Signatory</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Hidden Unified A4 Print Sheet for Inventory View */}
+      <div ref={stockPrintRef} className="print-only-sheet invoice-sheet">
+        <PrintHeader
+          shopId={activeShop.shop_id}
+          title={
+            view === 'batches'
+              ? 'Batch Stock Report'
+              : view === 'master'
+                ? 'Medicine Master List'
+                : view === 'quarantine'
+                  ? 'Quarantine Return Report'
+                  : 'Stock Movement Ledger'
+          }
+          docNo={activeShop.shop_id}
+          date={TODAY}
+        />
+
+        {view === 'batches' && (
+          <table className="inv-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Medicine &amp; Rack</th>
+                <th>Batch</th>
+                <th>Expiry</th>
+                <th className="num">Available Stock</th>
+                <th className="num">Base Units</th>
+                <th className="num">PTS / Tab</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredBatches.length === 0 ? (
+                <tr><td colSpan={7} style={{ textAlign: 'center' }}>No batches found.</td></tr>
+              ) : (
+                filteredBatches.map(({ b, med, totalBase }, idx) => (
+                  <tr key={b.id}>
+                    <td>{idx + 1}</td>
+                    <td style={{ fontWeight: 600 }}>{med.name} ({med.rack_id})</td>
+                    <td className="mono">{b.batch_no}</td>
+                    <td>{b.expiry_date}</td>
+                    <td className="num">{formatBaseBreakdown(totalBase, med)}</td>
+                    <td className="num">{totalBase}</td>
+                    <td className="num">{fmtINR(b.pts_per_base)}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        )}
+
+        {view === 'master' && (
+          <table className="inv-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Medicine &amp; Brand</th>
+                <th>Rack</th>
+                <th>Pack Rule</th>
+                <th>HSN / GST</th>
+                <th className="num">PTR / Str</th>
+                <th className="num">MRP / Str</th>
+              </tr>
+            </thead>
+            <tbody>
+              {db.medicines.map((m, idx) => (
+                <tr key={m.id}>
+                  <td>{idx + 1}</td>
+                  <td style={{ fontWeight: 600 }}>{m.name} ({m.brand})</td>
+                  <td className="mono">{m.rack_id}</td>
+                  <td className="mono">1C = {m.strips_per_box}S × {m.tabs_per_strip}T</td>
+                  <td className="mono">{m.hsn} · {m.gst_rate}%</td>
+                  <td className="num">{fmtINR(m.ptr_per_strip)}</td>
+                  <td className="num">{fmtINR(m.mrp_per_strip)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        {view === 'quarantine' && (
+          <table className="inv-table">
+            <thead>
+              <tr>
+                <th>Return / Inv</th>
+                <th>Customer</th>
+                <th>Medicine &amp; Batch</th>
+                <th className="num">Qty Base</th>
+                <th className="num">Credit</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shopQuarantine.map(q => (
+                <tr key={q.id}>
+                  <td className="mono">{q.return_id} / {q.sales_invoice_id}</td>
+                  <td>{q.party_name}</td>
+                  <td>{q.medicine_name} ({q.batch_no})</td>
+                  <td className="num">{q.qty_base}</td>
+                  <td className="num">{fmtINR(q.credit_amount)}</td>
+                  <td>{q.status}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        {view === 'ledger' && (
+          <table className="inv-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Ref Doc</th>
+                <th>Medicine &amp; Batch</th>
+                <th className="num">In</th>
+                <th className="num">Out</th>
+                <th className="num">Balance</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shopLedger.map(l => (
+                <tr key={l.id}>
+                  <td>{l.date}</td>
+                  <td className="mono">{l.ref_doc}</td>
+                  <td>{l.medicine_name} ({l.batch_no})</td>
+                  <td className="num">{l.qty_in_base > 0 ? `+${l.qty_in_base}` : '—'}</td>
+                  <td className="num">{l.qty_out_base > 0 ? `-${l.qty_out_base}` : '—'}</td>
+                  <td className="num">{l.balance_base}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 18, fontSize: 11, color: '#475569' }}>
+          <div>Printed from {activeShop.name}</div>
+          <div style={{ fontWeight: 600, color: '#0F172A' }}>Authorized Signatory</div>
+        </div>
+      </div>
+    </div>
+  );
+}

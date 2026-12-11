@@ -1,0 +1,756 @@
+import React, { useRef, useState } from 'react';
+import { TODAY, daysUntil, fmtINR, formatBaseBreakdown, isDLExpired, round2 } from '../utils/pharmaMath';
+import { printElementNode } from '../utils/printDoc';
+import PrintHeader from './PrintHeader';
+
+export default function PartiesKhataPage({
+  db,
+  user,
+  onOpenAddParty,
+  onOpenEditParty,
+  onOpenPayment,
+  onOpenDoc,
+  onSendOverdueReminder,
+  onToast
+}) {
+  const isAdmin = user.role === 'ADMIN';
+  const [filter, setFilter] = useState('all'); // 'all' | 'Customer' | 'Supplier' | 'overdue'
+  const [search, setSearch] = useState('');
+  const [drawerPartyId, setDrawerPartyId] = useState(null);
+  const [drawerTab, setDrawerTab] = useState('medicines'); // 'medicines' | 'bills' | 'payments' | 'khata'
+  const drawerPrintRef = useRef(null);
+
+  const overdueInvoices = db.sales_invoices.filter(inv => {
+    const unpaid = inv.total - (inv.paid || 0);
+    return inv.status !== 'REVERSED' && unpaid > 0 && daysUntil(inv.due_date) < 0;
+  });
+
+  function getPartyStats(p) {
+    const isCust = p.type === 'Customer';
+    const docs = isCust
+      ? db.sales_invoices.filter(i => i.party_id === p.id && i.status !== 'REVERSED')
+      : db.purchases.filter(x => x.supplier_id === p.id);
+
+    const ledgerEntries = db.party_ledger.filter(l => l.party_id === p.id);
+    const paymentEntries = ledgerEntries.filter(
+      l => l.mode || l.ref_doc.startsWith('PAY-') || l.ref_doc.includes('/RCPT') || l.ref_doc.includes('/PAY')
+    );
+    const totalBilledOrBought = docs.reduce((s, d) => s + Number(d.total || 0), 0);
+    const totalPaidOrRec = paymentEntries.reduce((s, l) => s + (isCust ? Number(l.credit || 0) : Number(l.debit || 0)), 0);
+
+    let totalStrips = 0;
+    let totalFreeStrips = 0;
+    let totalBaseUnits = 0;
+
+    if (isCust) {
+      docs.forEach(inv => {
+        (inv.items || []).forEach(it => {
+          const med = db.medicines.find(m => m.id === it.medicine_id);
+          const tps = med?.tabs_per_strip || 10;
+          totalBaseUnits += Number(it.base_qty || 0);
+          totalStrips += round2(Number(it.base_qty || 0) / tps);
+        });
+      });
+    } else {
+      docs.forEach(pur => {
+        (pur.items || []).forEach(it => {
+          const med = db.medicines.find(m => m.id === it.medicine_id);
+          const tps = med?.tabs_per_strip || 10;
+          const rec = Number(it.received_strips || 0);
+          const free = Number(it.free_strips || 0);
+          totalStrips += rec;
+          totalFreeStrips += free;
+          totalBaseUnits += (rec + free) * tps;
+        });
+      });
+    }
+
+    return {
+      isCust,
+      docs,
+      ledgerEntries,
+      totalBilledOrBought: round2(totalBilledOrBought),
+      totalPaidOrRec: round2(totalPaidOrRec),
+      totalStrips: round2(totalStrips),
+      totalFreeStrips,
+      totalBaseUnits
+    };
+  }
+
+  const filteredParties = db.parties.filter(p => {
+    const q = search.trim().toLowerCase();
+    if (filter === 'Customer' && p.type !== 'Customer') return false;
+    if (filter === 'Supplier' && p.type !== 'Supplier') return false;
+    if (filter === 'overdue' && !overdueInvoices.some(i => i.party_id === p.id)) return false;
+    return !q || p.name.toLowerCase().includes(q) || p.mobile.includes(q) || p.gstin.toLowerCase().includes(q);
+  });
+
+  const drawerParty = db.parties.find(p => p.id === drawerPartyId);
+  const drawerStats = drawerParty ? getPartyStats(drawerParty) : null;
+
+  function buildMedicineBreakdown(party, stats) {
+    const map = new Map();
+    if (stats.isCust) {
+      stats.docs.forEach(inv => {
+        (inv.items || []).forEach(it => {
+          const key = it.medicine_id || it.medicine_name;
+          const med = db.medicines.find(m => m.id === it.medicine_id);
+          const cur = map.get(key) || {
+            name: it.medicine_name,
+            med,
+            batches: new Set(),
+            baseQty: 0,
+            strips: 0,
+            freeStrips: 0,
+            totalAmount: 0,
+            billCount: 0
+          };
+          cur.batches.add(it.batch_no);
+          cur.baseQty += Number(it.base_qty || 0);
+          cur.strips = round2(cur.strips + Number(it.base_qty || 0) / (med?.tabs_per_strip || 10));
+          cur.totalAmount = round2(cur.totalAmount + Number(it.amount || 0));
+          cur.billCount += 1;
+          map.set(key, cur);
+        });
+      });
+    } else {
+      stats.docs.forEach(pur => {
+        (pur.items || []).forEach(it => {
+          const key = it.medicine_id || it.medicine_name;
+          const med = db.medicines.find(m => m.id === it.medicine_id);
+          const cur = map.get(key) || {
+            name: it.medicine_name,
+            med,
+            batches: new Set(),
+            baseQty: 0,
+            strips: 0,
+            freeStrips: 0,
+            totalAmount: 0,
+            billCount: 0
+          };
+          const rec = Number(it.received_strips || 0);
+          const free = Number(it.free_strips || 0);
+          cur.batches.add(it.batch_no);
+          cur.strips += rec;
+          cur.freeStrips += free;
+          cur.baseQty += (rec + free) * (med?.tabs_per_strip || 10);
+          cur.totalAmount = round2(cur.totalAmount + Number(it.amount || 0));
+          cur.billCount += 1;
+          map.set(key, cur);
+        });
+      });
+    }
+    return [...map.values()];
+  }
+
+  function copyReminder(inv) {
+    const due = round2(inv.total - (inv.paid || 0));
+    const daysLate = Math.abs(daysUntil(inv.due_date));
+    const msg = `Golden Pharma Payment Reminder: Invoice ${inv.id} dated ${inv.date} for ${fmtINR(due)} is overdue by ${daysLate} days (15-day credit term). Please remit payment at the earliest.`;
+    navigator.clipboard?.writeText(msg).catch(() => {});
+    onSendOverdueReminder(inv.id);
+    onToast(`15-day reminder logged & copied for ${inv.party_name}.`, 'ok');
+  }
+
+  function openPartyDrawer(partyId) {
+    setDrawerPartyId(partyId);
+    setDrawerTab('medicines');
+  }
+
+  return (
+    <div className="container stack-md">
+      <div className="toolbar">
+        <div className="pill-group">
+          <button type="button" className={`pill-btn ${filter === 'all' ? 'active' : ''}`} onClick={() => setFilter('all')}>
+            All Parties ({db.parties.length})
+          </button>
+          <button type="button" className={`pill-btn ${filter === 'Customer' ? 'active' : ''}`} onClick={() => setFilter('Customer')}>
+            Customers ({db.parties.filter(p => p.type === 'Customer').length})
+          </button>
+          <button type="button" className={`pill-btn ${filter === 'Supplier' ? 'active' : ''}`} onClick={() => setFilter('Supplier')}>
+            Suppliers ({db.parties.filter(p => p.type === 'Supplier').length})
+          </button>
+          <button type="button" className={`pill-btn ${filter === 'overdue' ? 'active' : ''}`} onClick={() => setFilter('overdue')}>
+            15-Day Overdue ({overdueInvoices.length})
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flex: '1 1 240px', justifyContent: 'flex-end' }}>
+          <input
+            type="text"
+            className="input input--sm"
+            style={{ flex: '1 1 180px', maxWidth: 240 }}
+            placeholder="Search party, mobile, GSTIN..."
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+          />
+          {isAdmin && (
+            <button type="button" className="btn btn-primary btn--sm" onClick={onOpenAddParty}>
+              + Add Party
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Party Directory */}
+      <div className="glass-panel">
+        <div className="panel-head">
+          <h2 className="panel-title">Customers &amp; Suppliers</h2>
+          <span className="cell-sub">Click any row for medicine, bill &amp; payment history</span>
+        </div>
+        <div className="table-wrap">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>Party</th>
+                <th className="num">Activity</th>
+                <th className="num">Balance</th>
+                <th className="num">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredParties.length === 0 ? (
+                <tr><td colSpan={4} className="empty-cell">No matching parties found.</td></tr>
+              ) : (
+                filteredParties.map(p => {
+                  const dlExp = isDLExpired(p.dlExpiry);
+                  const st = getPartyStats(p);
+                  const partyOverdue = overdueInvoices.find(i => i.party_id === p.id);
+                  return (
+                    <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => openPartyDrawer(p.id)}>
+                      <td data-label="Party">
+                        <div className="cell-title" style={{ color: 'var(--accent)' }}>
+                          {p.name}{' '}
+                          {partyOverdue && <span className="badge badge--danger">15d Overdue</span>}
+                          {dlExp && <span className="badge badge--danger" style={{ marginLeft: 4 }}>DL Expired</span>}
+                        </div>
+                        <div className="cell-sub">{p.type} · {p.mobile}</div>
+                      </td>
+                      <td data-label="Activity" className="num">
+                        <div className="cell-title">{st.docs.length} {st.isCust ? 'Bills' : 'Purchases'}</div>
+                        <div className="cell-sub">
+                          {st.totalStrips} Str{st.totalFreeStrips > 0 ? ` (+${st.totalFreeStrips}F)` : ''}
+                        </div>
+                      </td>
+                      <td data-label="Balance" className="num">
+                        <div className={`cell-title ${p.type === 'Customer' ? 'text-ok' : 'text-warn'}`}>
+                          {fmtINR(Math.abs(p.currentBalance))}
+                        </div>
+                        <div className="cell-sub">
+                          {p.currentBalance === 0 ? 'Settled' : p.type === 'Customer' ? 'Receivable' : 'Payable'} · {st.isCust ? 'Rec' : 'Paid'} {fmtINR(st.totalPaidOrRec)}
+                        </div>
+                      </td>
+                      <td data-label="Actions" className="num" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
+                        <div style={{ display: 'inline-flex', gap: 6 }}>
+                          {partyOverdue && (
+                            <button type="button" className="btn btn-tint btn--xs" onClick={() => copyReminder(partyOverdue)}>
+                              {partyOverdue.reminder_sent_at ? 'Reminded' : 'Remind'}
+                            </button>
+                          )}
+                          {isAdmin && (
+                            <>
+                              <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenPayment(p.id)}>+ Pay</button>
+                              <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenEditParty(p)}>Edit</button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Party 360° Record Slide-Over Drawer */}
+      {drawerParty && drawerStats && (
+        <>
+          <div className="drawer-backdrop no-print" onClick={() => setDrawerPartyId(null)} />
+          <aside className="drawer">
+            <div className="panel-head no-print">
+              <div>
+                <h3 className="panel-title">{drawerParty.name} — Complete {drawerParty.type} Record</h3>
+                <div className="cell-sub mono">
+                  Ph: {drawerParty.mobile} · GSTIN: {drawerParty.gstin} · DL: {drawerParty.dlNo}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {isAdmin && (
+                  <button type="button" className="btn btn-tint btn--sm" onClick={() => onOpenPayment(drawerParty.id)}>
+                    + Payment
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-glass btn--sm"
+                  onClick={() => printElementNode(drawerPrintRef.current)}
+                >
+                  Print
+                </button>
+                <button type="button" className="btn btn-glass btn--sm" onClick={() => setDrawerPartyId(null)}>Close</button>
+              </div>
+            </div>
+
+            <div className="modal-body stack-md">
+              {/* 4 Summary Metrics */}
+              <div className="grid-4">
+                <div className="glass-well" style={{ padding: '10px 12px' }}>
+                  <div className="cell-sub">{drawerStats.isCust ? 'Total Billed' : 'Total Purchased'}</div>
+                  <strong>{fmtINR(drawerStats.totalBilledOrBought)}</strong>
+                </div>
+                <div className="glass-well" style={{ padding: '10px 12px' }}>
+                  <div className="cell-sub">{drawerStats.isCust ? 'Total Received' : 'Total Paid'}</div>
+                  <strong className="text-ok">{fmtINR(drawerStats.totalPaidOrRec)}</strong>
+                </div>
+                <div className="glass-well" style={{ padding: '10px 12px' }}>
+                  <div className="cell-sub">{drawerStats.isCust ? 'Strips Sold' : 'Strips Bought'}</div>
+                  <strong>
+                    {drawerStats.totalStrips} Str{drawerStats.totalFreeStrips > 0 ? ` (+${drawerStats.totalFreeStrips}F)` : ''}
+                  </strong>
+                  <div className="cell-sub">{drawerStats.totalBaseUnits} Base</div>
+                </div>
+                <div className="glass-well" style={{ padding: '10px 12px' }}>
+                  <div className="cell-sub">Net {drawerStats.isCust ? 'Receivable' : 'Payable'}</div>
+                  <strong className={drawerStats.isCust ? 'text-ok' : 'text-warn'}>
+                    {fmtINR(drawerParty.currentBalance)}
+                  </strong>
+                </div>
+              </div>
+
+              {/* Drawer Sub-Tabs */}
+              <div className="seg-group no-print" style={{ alignSelf: 'flex-start', flexWrap: 'wrap' }}>
+                <button type="button" className={`seg-btn ${drawerTab === 'medicines' ? 'active' : ''}`} onClick={() => setDrawerTab('medicines')}>
+                  Medicine Breakdown
+                </button>
+                <button type="button" className={`seg-btn ${drawerTab === 'bills' ? 'active' : ''}`} onClick={() => setDrawerTab('bills')}>
+                  {drawerStats.isCust ? `Sales Bills (${drawerStats.docs.length})` : `Purchases (${drawerStats.docs.length})`}
+                </button>
+                <button type="button" className={`seg-btn ${drawerTab === 'payments' ? 'active' : ''}`} onClick={() => setDrawerTab('payments')}>
+                  Payments
+                </button>
+                <button type="button" className={`seg-btn ${drawerTab === 'khata' ? 'active' : ''}`} onClick={() => setDrawerTab('khata')}>
+                  Khata Statement
+                </button>
+              </div>
+
+              {/* TAB 1: Medicine-Wise Strip & Amount Breakdown */}
+              {drawerTab === 'medicines' && (
+                <div className="table-well">
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th>Medicine</th>
+                        <th>Batches</th>
+                        <th className="num">{drawerStats.isCust ? 'Qty (Ctn·Str·Tab)' : 'Paid + Free Str'}</th>
+                        <th className="num">Base Units</th>
+                        <th className="num">Total Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(() => {
+                        const meds = buildMedicineBreakdown(drawerParty, drawerStats);
+                        if (meds.length === 0) {
+                          return <tr><td colSpan={5} className="empty-cell">No medicines transacted with this party yet.</td></tr>;
+                        }
+                        return meds.map((m, idx) => (
+                          <tr key={idx}>
+                            <td data-label="Medicine" className="cell-title">{m.name}<div className="cell-sub">{m.billCount} line(s)</div></td>
+                            <td data-label="Batches" className="mono secondary">{[...m.batches].join(', ')}</td>
+                            <td data-label="Qty" className="num mono">
+                              {drawerStats.isCust
+                                ? (m.med ? formatBaseBreakdown(m.baseQty, m.med) : `${m.strips} Str`)
+                                : `${m.strips} Paid${m.freeStrips > 0 ? ` + ${m.freeStrips} Free` : ''}`}
+                            </td>
+                            <td data-label="Base" className="num">{m.baseQty}</td>
+                            <td data-label="Total" className="num cell-title">{fmtINR(m.totalAmount)}</td>
+                          </tr>
+                        ));
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* TAB 2: All Bills / Purchases with Item Details */}
+              {drawerTab === 'bills' && (
+                <div className="table-well">
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th>{drawerStats.isCust ? 'Bill #' : 'Purchase #'}</th>
+                        <th>Date</th>
+                        <th>Medicines &amp; Strips</th>
+                        <th className="num">Total</th>
+                        <th className="num">Open</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {drawerStats.docs.length === 0 ? (
+                        <tr><td colSpan={5} className="empty-cell">No bills recorded for this party.</td></tr>
+                      ) : (
+                        drawerStats.docs.map(doc => (
+                          <tr key={doc.id}>
+                            <td data-label={drawerStats.isCust ? 'Bill #' : 'Purchase #'} className="mono cell-title">
+                              {doc.id}
+                              {doc.supplier_inv_no && <div className="cell-sub">Sup: {doc.supplier_inv_no}</div>}
+                            </td>
+                            <td data-label="Date" className="secondary">{doc.date}</td>
+                            <td data-label="Medicines">
+                              {doc.items.map((it, i) => (
+                                <div key={i} style={{ fontSize: 12 }}>
+                                  <strong>{it.medicine_name}</strong>{' '}
+                                  <span className="mono secondary">
+                                    {drawerStats.isCust
+                                      ? `(${it.cartons}C·${it.strips}S·${it.tabs}T · ${it.batch_no})`
+                                      : `(${it.received_strips}+${it.free_strips || 0}F Str · ${it.batch_no})`}
+                                  </span>
+                                </div>
+                              ))}
+                            </td>
+                            <td data-label="Total" className="num cell-title">{fmtINR(doc.total)}</td>
+                            <td data-label="Open" className="num">
+                              <button
+                                type="button"
+                                className="btn btn-tint btn--xs"
+                                onClick={() => onOpenDoc({ ...doc, docType: drawerStats.isCust ? 'SALE' : 'PURCHASE' })}
+                              >
+                                View
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* TAB 3: Payment History */}
+              {drawerTab === 'payments' && (
+                <div className="table-well">
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Ref</th>
+                        <th>Mode &amp; Particulars</th>
+                        <th>Note</th>
+                        <th className="num">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(() => {
+                        const pays = drawerStats.ledgerEntries.filter(l => l.mode || l.ref_doc.startsWith('PAY-') || l.ref_doc.includes('/RCPT') || l.ref_doc.includes('/PAY'));
+                        if (pays.length === 0) {
+                          return <tr><td colSpan={5} className="empty-cell">No payments recorded yet.</td></tr>;
+                        }
+                        return pays.map(p => (
+                          <tr key={p.id}>
+                            <td data-label="Date" className="secondary">{p.date}</td>
+                            <td data-label="Ref" className="mono cell-title">{p.ref_doc}</td>
+                            <td data-label="Particulars">{p.type}</td>
+                            <td data-label="Note" className="secondary">{p.note || '—'}</td>
+                            <td data-label="Amount" className="num cell-title text-ok">
+                              {fmtINR(drawerStats.isCust ? p.credit : p.debit)}
+                            </td>
+                          </tr>
+                        ));
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* TAB 4: Full Running Khata Statement */}
+              {drawerTab === 'khata' && (
+                <div className="table-well">
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Ref</th>
+                        <th>Particulars &amp; Medicines</th>
+                        <th className="num">Debit</th>
+                        <th className="num">Credit</th>
+                        <th className="num">Balance</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td data-label="Date">—</td>
+                        <td data-label="Ref" className="mono">OPENING</td>
+                        <td data-label="Particulars">Opening Balance</td>
+                        <td data-label="Debit" className="num">—</td>
+                        <td data-label="Credit" className="num">—</td>
+                        <td data-label="Balance" className="num cell-title">{fmtINR(drawerParty.openingBalance)}</td>
+                      </tr>
+                      {(() => {
+                        let run = Number(drawerParty.openingBalance || 0);
+                        return drawerStats.ledgerEntries.map(entry => {
+                          run = drawerParty.type === 'Customer'
+                            ? round2(run + entry.debit - entry.credit)
+                            : round2(run + entry.credit - entry.debit);
+                          const linkedSale = db.sales_invoices.find(i => i.id === entry.ref_doc);
+                          const linkedPurchase = db.purchases.find(p => entry.ref_doc === p.id || entry.ref_doc.startsWith(`${p.id} `));
+                          const linkedDoc = linkedSale
+                            ? { ...linkedSale, docType: 'SALE' }
+                            : linkedPurchase
+                              ? { ...linkedPurchase, docType: 'PURCHASE' }
+                              : null;
+                          const itemSummary = linkedSale
+                            ? linkedSale.items.map(it => `${it.medicine_name} (${it.cartons}C·${it.strips}S·${it.tabs}T · ${it.batch_no})`).join(', ')
+                            : linkedPurchase
+                              ? linkedPurchase.items.map(it => `${it.medicine_name} (${it.received_strips}+${it.free_strips || 0}F Str · ${it.batch_no})`).join(', ')
+                              : '';
+
+                          return (
+                            <tr key={entry.id}>
+                              <td data-label="Date" className="secondary">{entry.date}</td>
+                              <td data-label="Ref" className="mono">
+                                {linkedDoc ? (
+                                  <button type="button" className="btn-link mono" onClick={() => onOpenDoc(linkedDoc)}>
+                                    {entry.ref_doc}
+                                  </button>
+                                ) : entry.ref_doc}
+                              </td>
+                              <td data-label="Particulars">
+                                <div>{entry.type}</div>
+                                {itemSummary && <div className="cell-sub" style={{ color: 'var(--ink-2)' }}>{itemSummary}</div>}
+                                {entry.note && <div className="cell-sub">{entry.note}</div>}
+                              </td>
+                              <td data-label="Debit" className="num">{entry.debit ? fmtINR(entry.debit) : '—'}</td>
+                              <td data-label="Credit" className="num">{entry.credit ? fmtINR(entry.credit) : '—'}</td>
+                              <td data-label="Balance" className="num cell-title">{fmtINR(run)}</td>
+                            </tr>
+                          );
+                        });
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Unified A4 Print Sheet for Party Statement / Khata */}
+            <div ref={drawerPrintRef} className="print-only-sheet invoice-sheet">
+              <PrintHeader
+                title={`${drawerParty.type} Statement`}
+                docNo={drawerParty.id}
+                date={TODAY}
+                extraLines={[
+                  `View: ${
+                    drawerTab === 'medicines'
+                      ? 'Medicine Breakdown'
+                      : drawerTab === 'bills'
+                        ? drawerStats.isCust ? 'Sales Bills' : 'Purchases'
+                        : drawerTab === 'payments'
+                          ? 'Payments'
+                          : 'Khata Statement'
+                  }`
+                ]}
+              />
+
+              <div className="inv-party-box">
+                <div>
+                  <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: '#64748B' }}>
+                    {drawerParty.type} Details
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: 13 }}>{drawerParty.name}</div>
+                  <div style={{ color: '#475569' }}>{drawerParty.state} · Ph: {drawerParty.mobile}</div>
+                  <div className="mono" style={{ fontSize: 11 }}>
+                    GSTIN: {drawerParty.gstin} · DL: {drawerParty.dlNo}
+                  </div>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: '#64748B' }}>
+                    Net {drawerStats.isCust ? 'Receivable' : 'Payable'}
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: 15 }}>{fmtINR(drawerParty.currentBalance)}</div>
+                </div>
+              </div>
+
+              <div className="inv-summary-strip">
+                <div className="inv-summary-box">
+                  <div style={{ fontSize: 10, color: '#64748B' }}>{drawerStats.isCust ? 'Total Billed' : 'Total Purchased'}</div>
+                  <strong>{fmtINR(drawerStats.totalBilledOrBought)}</strong>
+                </div>
+                <div className="inv-summary-box">
+                  <div style={{ fontSize: 10, color: '#64748B' }}>{drawerStats.isCust ? 'Total Received' : 'Total Paid'}</div>
+                  <strong>{fmtINR(drawerStats.totalPaidOrRec)}</strong>
+                </div>
+                <div className="inv-summary-box">
+                  <div style={{ fontSize: 10, color: '#64748B' }}>{drawerStats.isCust ? 'Strips Sold' : 'Strips Bought'}</div>
+                  <strong>{drawerStats.totalStrips} Str{drawerStats.totalFreeStrips > 0 ? ` (+${drawerStats.totalFreeStrips}F)` : ''}</strong>
+                </div>
+                <div className="inv-summary-box">
+                  <div style={{ fontSize: 10, color: '#64748B' }}>Opening Balance</div>
+                  <strong>{fmtINR(drawerParty.openingBalance)}</strong>
+                </div>
+              </div>
+
+              {drawerTab === 'medicines' && (() => {
+                const meds = buildMedicineBreakdown(drawerParty, drawerStats);
+                return (
+                  <table className="inv-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Medicine</th>
+                        <th>Batches</th>
+                        <th className="num">Quantity</th>
+                        <th className="num">Base Units</th>
+                        <th className="num">Total Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {meds.length === 0 ? (
+                        <tr><td colSpan={6} style={{ textAlign: 'center' }}>No medicine records.</td></tr>
+                      ) : (
+                        meds.map((m, idx) => (
+                          <tr key={idx}>
+                            <td>{idx + 1}</td>
+                            <td style={{ fontWeight: 600 }}>{m.name}</td>
+                            <td className="mono">{[...m.batches].join(', ')}</td>
+                            <td className="num mono">
+                              {drawerStats.isCust
+                                ? (m.med ? formatBaseBreakdown(m.baseQty, m.med) : `${m.strips} Str`)
+                                : `${m.strips} Paid${m.freeStrips > 0 ? ` + ${m.freeStrips} Free` : ''}`}
+                            </td>
+                            <td className="num">{m.baseQty}</td>
+                            <td className="num" style={{ fontWeight: 700 }}>{fmtINR(m.totalAmount)}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                );
+              })()}
+
+              {drawerTab === 'bills' && (
+                <table className="inv-table">
+                  <thead>
+                    <tr>
+                      <th>Doc #</th>
+                      <th>Date</th>
+                      <th>Medicines &amp; Batches</th>
+                      <th className="num">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {drawerStats.docs.length === 0 ? (
+                      <tr><td colSpan={4} style={{ textAlign: 'center' }}>No bills found.</td></tr>
+                    ) : (
+                      drawerStats.docs.map(doc => (
+                        <tr key={doc.id}>
+                          <td className="mono" style={{ fontWeight: 600 }}>{doc.id}</td>
+                          <td>{doc.date}</td>
+                          <td>
+                            {doc.items.map((it, i) => (
+                              <div key={i}>
+                                {it.medicine_name}{' '}
+                                <span className="mono">
+                                  ({drawerStats.isCust
+                                    ? `${it.cartons}C·${it.strips}S·${it.tabs}T · ${it.batch_no}`
+                                    : `${it.received_strips}+${it.free_strips || 0}F Str · ${it.batch_no}`})
+                                </span>
+                              </div>
+                            ))}
+                          </td>
+                          <td className="num" style={{ fontWeight: 700 }}>{fmtINR(doc.total)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {drawerTab === 'payments' && (() => {
+                const pays = drawerStats.ledgerEntries.filter(
+                  l => l.mode || l.ref_doc.startsWith('PAY-') || l.ref_doc.includes('/RCPT') || l.ref_doc.includes('/PAY')
+                );
+                return (
+                  <table className="inv-table">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Ref</th>
+                        <th>Particulars</th>
+                        <th>Note</th>
+                        <th className="num">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pays.length === 0 ? (
+                        <tr><td colSpan={5} style={{ textAlign: 'center' }}>No payments recorded.</td></tr>
+                      ) : (
+                        pays.map(p => (
+                          <tr key={p.id}>
+                            <td>{p.date}</td>
+                            <td className="mono">{p.ref_doc}</td>
+                            <td>{p.type}</td>
+                            <td>{p.note || '—'}</td>
+                            <td className="num" style={{ fontWeight: 700 }}>{fmtINR(drawerStats.isCust ? p.credit : p.debit)}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                );
+              })()}
+
+              {drawerTab === 'khata' && (() => {
+                let run = Number(drawerParty.openingBalance || 0);
+                return (
+                  <table className="inv-table">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Ref</th>
+                        <th>Particulars</th>
+                        <th className="num">Debit</th>
+                        <th className="num">Credit</th>
+                        <th className="num">Balance</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>—</td>
+                        <td className="mono">OPENING</td>
+                        <td>Opening Balance</td>
+                        <td className="num">—</td>
+                        <td className="num">—</td>
+                        <td className="num" style={{ fontWeight: 700 }}>{fmtINR(drawerParty.openingBalance)}</td>
+                      </tr>
+                      {drawerStats.ledgerEntries.map(entry => {
+                        run = drawerParty.type === 'Customer'
+                          ? round2(run + entry.debit - entry.credit)
+                          : round2(run + entry.credit - entry.debit);
+                        return (
+                          <tr key={entry.id}>
+                            <td>{entry.date}</td>
+                            <td className="mono">{entry.ref_doc}</td>
+                            <td>{entry.type}{entry.note ? ` — ${entry.note}` : ''}</td>
+                            <td className="num">{entry.debit ? fmtINR(entry.debit) : '—'}</td>
+                            <td className="num">{entry.credit ? fmtINR(entry.credit) : '—'}</td>
+                            <td className="num" style={{ fontWeight: 700 }}>{fmtINR(run)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                );
+              })()}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 18, fontSize: 11, color: '#475569' }}>
+                <div>Printed from Golden Pharma Management System</div>
+                <div style={{ fontWeight: 600, color: '#0F172A' }}>For Golden Pharma — Authorized Signatory</div>
+              </div>
+            </div>
+          </aside>
+        </>
+      )}
+    </div>
+  );
+}
