@@ -200,39 +200,65 @@ export default function InventoryPage({
               <thead>
                 <tr>
                   <th>Medicine</th>
-                  <th>Rack</th>
-                  <th>Pack</th>
+                  <th>Rack &amp; Pack</th>
+                  <th>Stock &amp; Expiry</th>
                   <th className="num">PTR / MRP</th>
                   {canEditInv && <th className="num">Edit</th>}
                 </tr>
               </thead>
               <tbody>
-                {db.medicines.map(m => (
-                  <tr key={m.id} onClick={() => setInspectMed(m)} style={{ cursor: 'pointer' }}>
-                    <td data-label="Medicine">
-                      <div className="cell-title" style={{ color: 'var(--accent)' }}>{m.name}</div>
-                      <div className="cell-sub">{m.brand}{m.category ? ` · ${m.category}` : ''}</div>
-                    </td>
-                    <td data-label="Rack" className="mono cell-title">{m.rack_id}</td>
-                    <td data-label="Pack" className="mono">
-                      1C = {m.strips_per_box}S × {m.tabs_per_strip}T
-                    </td>
-                    <td data-label="PTR / MRP" className="num cell-title">
-                      {fmtINR(m.ptr_per_strip)}
-                      <div className="cell-sub">MRP {fmtINR(m.mrp_per_strip)}</div>
-                    </td>
-                    {canEditInv && (
-                      <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
-                        <div style={{ display: 'inline-flex', gap: 6 }}>
-                          {onOpenAddStock && (
-                            <button type="button" className="btn btn-tint btn--xs" onClick={() => onOpenAddStock(m)}>+ Stock</button>
-                          )}
-                          <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenEditMedicine(m)}>Edit</button>
-                        </div>
+                {db.medicines.map(m => {
+                  const medBatches = shopBatches
+                    .filter(b => b.medicine_id === m.id && getBatchTotalBase(b, m) > 0)
+                    .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
+                  const validBatches = medBatches.filter(b => getExpiryStatus(b.expiry_date).code !== 'EXPIRED');
+                  const validBase = validBatches.reduce((s, b) => s + getBatchTotalBase(b, m), 0);
+                  const nearest = validBatches[0] || medBatches[0] || null;
+                  const nearestSt = nearest ? getExpiryStatus(nearest.expiry_date) : null;
+
+                  return (
+                    <tr key={m.id} onClick={() => setInspectMed(m)} style={{ cursor: 'pointer' }}>
+                      <td data-label="Medicine">
+                        <div className="cell-title" style={{ color: 'var(--accent)' }}>{m.name}</div>
+                        <div className="cell-sub">{m.brand}{m.category ? ` · ${m.category}` : ''}</div>
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td data-label="Rack & Pack" className="mono">
+                        <div className="cell-title">{m.rack_id}</div>
+                        <div className="cell-sub">1C = {m.strips_per_box}S × {m.tabs_per_strip}T</div>
+                      </td>
+                      <td data-label="Stock & Expiry">
+                        {nearest ? (
+                          <>
+                            <div className="cell-title">
+                              {validBase > 0 ? formatBaseBreakdown(validBase, m) : '0 Valid'}
+                              {medBatches.length > 1 ? ` (${medBatches.length} batches)` : ''}
+                            </div>
+                            <div className="cell-sub mono">
+                              {nearest.batch_no} · Exp {nearest.expiry_date}{' '}
+                              <span className={`badge ${nearestSt.badge}`}>{nearestSt.label}</span>
+                            </div>
+                          </>
+                        ) : (
+                          <span className="badge badge--danger">No Stock · Click + Stock</span>
+                        )}
+                      </td>
+                      <td data-label="PTR / MRP" className="num cell-title">
+                        {fmtINR(m.ptr_per_strip)}
+                        <div className="cell-sub">MRP {fmtINR(m.mrp_per_strip)}</div>
+                      </td>
+                      {canEditInv && (
+                        <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
+                          <div style={{ display: 'inline-flex', gap: 6 }}>
+                            {onOpenAddStock && (
+                              <button type="button" className="btn btn-tint btn--xs" onClick={() => onOpenAddStock(m)}>+ Stock</button>
+                            )}
+                            <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenEditMedicine(m)}>Edit</button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

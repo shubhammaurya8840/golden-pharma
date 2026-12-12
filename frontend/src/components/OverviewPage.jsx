@@ -159,9 +159,11 @@ export default function OverviewPage({
                 </button>
               )}
             </div>
-            <button type="button" className="btn-link" onClick={() => onNavigate(histMode === 'sales' ? 'sales' : 'purchase')}>
-              {histMode === 'sales' ? 'All Sales →' : 'All Purchases →'}
-            </button>
+            {(histMode === 'sales' || (!isSuper && hasPerm(user, 'create_purchase'))) && (
+              <button type="button" className="btn-link" onClick={() => onNavigate(histMode === 'sales' ? 'sales' : 'purchase')}>
+                {histMode === 'sales' ? 'All Sales →' : 'All Purchases →'}
+              </button>
+            )}
           </div>
           <div className="table-wrap">
             {histMode === 'sales' ? (

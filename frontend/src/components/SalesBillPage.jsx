@@ -22,7 +22,6 @@ export default function SalesBillPage({
   isDayEndLocked,
   pendingLockReason,
   onNavigate,
-  onToggleCartonMode,
   onSaveSale,
   onOpenAddCustomer,
   onOpenRenewDL,
@@ -31,6 +30,7 @@ export default function SalesBillPage({
 }) {
   const isSuper = user.role === 'SUPERADMIN';
   const canCreateSales = !isSuper && hasPerm(user, 'create_sales');
+  const canManageParties = !isSuper && hasPerm(user, 'manage_parties');
   const isAdmin = isSuper || hasPerm(user, 'view_purchase_cost');
   const customers = db.parties.filter(p => p.type === 'Customer');
   const shopInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id);
@@ -50,7 +50,7 @@ export default function SalesBillPage({
 
   const searchMatches = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return [];
+    if (!q) return db.medicines.slice(0, 10);
     return db.medicines.filter(m =>
       m.name.toLowerCase().includes(q) ||
       m.brand.toLowerCase().includes(q) ||
@@ -360,7 +360,7 @@ export default function SalesBillPage({
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
               <label className="label" style={{ marginBottom: 0 }}>B2B Customer</label>
-              {isAdmin && (
+              {canManageParties && (
                 <button type="button" className="btn-link" onClick={onOpenAddCustomer}>+ New Customer</button>
               )}
             </div>
@@ -401,12 +401,12 @@ export default function SalesBillPage({
             <div>
               <strong>Drug Licence Hard-Block:</strong> {selectedCustomer.name}'s Drug Licence expired on <span className="mono">{selectedCustomer.dlExpiry}</span>. Billing is blocked until renewed.
             </div>
-            {isAdmin ? (
+            {canManageParties ? (
               <button type="button" className="btn btn-danger-tint btn--sm" onClick={() => onOpenRenewDL(selectedCustomer.id)}>
                 Renew Drug Licence
               </button>
             ) : (
-              <span style={{ fontSize: 11.5, fontWeight: 600 }}>Contact Admin to renew DL</span>
+              <span style={{ fontSize: 11.5, fontWeight: 600 }}>Contact authorized staff to renew DL</span>
             )}
           </div>
         )}
@@ -436,7 +436,7 @@ export default function SalesBillPage({
                   }
                 }}
               />
-              {dropdownOpen && search.trim() !== '' && (
+              {dropdownOpen && (
                 <div className="search-menu">
                   {searchMatches.length === 0 ? (
                     <div style={{ padding: '10px 12px', fontSize: 12 }} className="muted">No matching medicine found.</div>
@@ -460,7 +460,7 @@ export default function SalesBillPage({
                           <div style={{ textAlign: 'right' }}>
                             {fefo ? (
                               <>
-                                <span className="badge badge--accent">FEFO: {fefo.batch_no}</span>
+                                <span className="badge badge--accent">FEFO: {fefo.batch_no} · Exp {fefo.expiry_date}</span>
                                 <div className="cell-sub">{formatBaseBreakdown(fefoBase, m)}</div>
                               </>
                             ) : (

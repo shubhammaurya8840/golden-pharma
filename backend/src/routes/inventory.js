@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { query, withTx } from '../db.js';
+import { nextCounter, query, withTx } from '../db.js';
 import {
   requireAuth,
   requirePanel,
@@ -78,6 +78,120 @@ export async function deductStockTx(client, { shopId = 'SHOP-1', channel = 'WHOL
     });
   }
   return results;
+}
+
+// Shared helper: creates/updates batch & optionally records real Supplier Purchase + Khata
+async function addStockAndOptionalSupplierPurchaseTx(client, {
+  user,
+  med,
+  batchNo,
+  expiryDate,
+  cartons,
+  strips,
+  purchaseRatePerStrip,
+  ptsPerBase,
+  supplierId,
+  defaultRefDoc = 'DIRECT-STOCK'
+}) {
+  const openBase = strips * Number(med.tabs_per_strip);
+  const totalAddBase = cartons * Number(med.strips_per_box) * Number(med.tabs_per_strip) + openBase;
+  if (totalAddBase <= 0) return null;
+
+  if (!expiryDate) {
+    throw Object.assign(new Error('Expiry date is required when adding stock.'), { status: 400 });
+  }
+  if (expiryDate < TODAY) {
+    throw Object.assign(new Error(`Cannot add already-expired stock (${expiryDate}).`), { status: 400 });
+  }
+
+  const finalBatchNo = String(batchNo || `BT-${Date.now().toString().slice(-4)}`).trim().toUpperCase();
+  const purStrip = round2(Number(purchaseRatePerStrip) || Number(med.ptr_per_strip) * 0.85);
+  const costBase = round2(purStrip / Number(med.tabs_per_strip));
+  const ptsBase = round2(Number(ptsPerBase) || Number(med.ptr_per_strip) / Number(med.tabs_per_strip));
+
+  const existingRes = await client.query(
+    'SELECT * FROM batches WHERE shop_id = $1 AND medicine_id = $2 AND batch_no = $3 FOR UPDATE',
+    ['SHOP-1', med.id, finalBatchNo]
+  );
+  let target = existingRes.rows[0];
+  let balanceBase = totalAddBase;
+
+  if (target) {
+    const nextCartons = Number(target.sealed_cartons) + cartons;
+    const nextOpen = Number(target.open_base_qty) + openBase;
+    const upd = await client.query(
+      `UPDATE batches
+       SET sealed_cartons = $1, open_base_qty = $2, expiry_date = $3,
+           purchase_rate_per_strip = $4, cost_per_base = $5, pts_per_base = $6, updated_at = NOW()
+       WHERE id = $7
+       RETURNING *`,
+      [nextCartons, nextOpen, expiryDate, purStrip, costBase, ptsBase, target.id]
+    );
+    target = upd.rows[0];
+    balanceBase = getBatchTotalBase(target, med);
+  } else {
+    const batId = `BAT-${Date.now().toString().slice(-5)}-${crypto.randomBytes(1).toString('hex')}`;
+    const ins = await client.query(
+      `INSERT INTO batches (id, shop_id, medicine_id, batch_no, expiry_date, purchase_rate_per_strip, cost_per_base, pts_per_base, sealed_cartons, open_base_qty, carton_barcode)
+       VALUES ($1,'SHOP-1',$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       RETURNING *`,
+      [batId, med.id, finalBatchNo, expiryDate, purStrip, costBase, ptsBase, cartons, openBase, `CTN-${finalBatchNo}`]
+    );
+    target = ins.rows[0];
+  }
+
+  let refDoc = defaultRefDoc;
+  let supplierName = '';
+
+  if (supplierId) {
+    const supRes = await client.query("SELECT * FROM parties WHERE id = $1 AND type = 'Supplier' FOR UPDATE", [supplierId]);
+    const sup = supRes.rows[0];
+    if (!sup) throw Object.assign(new Error('Selected supplier not found.'), { status: 404 });
+    supplierName = sup.name;
+
+    const shopRes = await client.query("SELECT state_code FROM shops WHERE shop_id = 'SHOP-1'");
+    const shopStateCode = shopRes.rows[0]?.state_code || '09';
+    const isIGST = sup.state_code !== shopStateCode;
+    const gstType = isIGST ? 'IGST' : 'CGST+SGST';
+
+    const purNum = await nextCounter(client, 'SHOP-1', 'pur', 52);
+    const purId = `PUR-0${purNum}`;
+    const totalStrips = cartons * Number(med.strips_per_box) + strips;
+    const taxable = round2(totalStrips * purStrip);
+    const gstAmt = round2(taxable * (Number(med.gst_rate) / 100));
+    const totalAmt = round2(taxable + gstAmt);
+
+    await client.query(
+      `INSERT INTO purchases (id, shop_id, supplier_id, supplier_name, supplier_inv_no, date, gst_type, subtotal, total_gst, total, paid, pay_mode, created_by)
+       VALUES ($1,'SHOP-1',$2,$3,$4,$5,$6,$7,$8,$9,0,'Bank',$10)`,
+      [purId, sup.id, sup.name, `STK-${purId}`, TODAY, gstType, taxable, gstAmt, totalAmt, user.id]
+    );
+    await client.query(
+      `INSERT INTO purchase_items (purchase_id, medicine_id, medicine_name, hsn, batch_no, expiry_date, ordered_strips, received_strips, free_strips, rate_per_strip, gst_rate, taxable, gst_amt, amount)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$7,0,$8,$9,$10,$11,$12)`,
+      [purId, med.id, med.name, med.hsn, finalBatchNo, expiryDate, totalStrips, purStrip, med.gst_rate, taxable, gstAmt, totalAmt]
+    );
+    await client.query(
+      `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+       VALUES ($1,'SHOP-1','WHOLESALE',$2,$3,$4,'Purchase Credit Bill',0,$5,'',$6,$7)`,
+      [`PL-${Date.now()}`, sup.id, TODAY, purId, totalAmt, `Added via ${med.name} (${finalBatchNo})`, user.id]
+    );
+    const sumRes = await client.query(
+      'SELECT COALESCE(SUM(debit), 0)::numeric AS deb, COALESCE(SUM(credit), 0)::numeric AS cred FROM party_ledger WHERE party_id = $1',
+      [sup.id]
+    );
+    const newBal = round2(Number(sup.opening_balance) + Number(sumRes.rows[0].cred || 0) - Number(sumRes.rows[0].deb || 0));
+    await client.query('UPDATE parties SET current_balance = $1 WHERE id = $2', [newBal, sup.id]);
+    refDoc = purId;
+  }
+
+  await client.query(
+    `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
+     VALUES ($1,'SHOP-1','WHOLESALE',$2,$3,$4,$5,0,$6,$7,$8,$9)`,
+    [`SL-${Date.now()}`, target.id, med.name, finalBatchNo, totalAddBase, balanceBase, refDoc, user.id, TODAY]
+  );
+
+  return { target, totalAddBase, finalBatchNo, refDoc, supplierName };
 }
 
 // GET /api/v1/inventory/categories
@@ -210,35 +324,21 @@ inventoryRouter.post(
         );
         const row = ins.rows[0];
 
-        // Optional opening batch & expiry right when adding a new medicine
         const openCartons = Math.max(0, Math.floor(Number(p.opening_cartons) || 0));
         const openStrips = Math.max(0, Math.floor(Number(p.opening_strips) || 0));
-        const openBase = openStrips * Number(row.tabs_per_strip);
-        const totalOpenBase = openCartons * Number(row.strips_per_box) * Number(row.tabs_per_strip) + openBase;
-        const expDate = String(p.expiry_date || '').trim();
-        const batchNo = String(p.opening_batch_no || '').trim().toUpperCase();
-
-        if (totalOpenBase > 0) {
-          if (!expDate) {
-            throw Object.assign(new Error('Expiry date is required when adding opening stock.'), { status: 400 });
-          }
-          const finalBatchNo = batchNo || `OB-${Date.now().toString().slice(-4)}`;
-          const batId = `BAT-${Date.now().toString().slice(-5)}-${crypto.randomBytes(1).toString('hex')}`;
-          const purStrip = round2(Number(p.purchase_rate_per_strip) || Number(row.ptr_per_strip) * 0.85);
-          const costBase = round2(purStrip / Number(row.tabs_per_strip));
-          const ptsBase = round2(Number(p.pts_per_base) || Number(row.ptr_per_strip) / Number(row.tabs_per_strip));
-
-          await client.query(
-            `INSERT INTO batches (id, shop_id, medicine_id, batch_no, expiry_date, purchase_rate_per_strip, cost_per_base, pts_per_base, sealed_cartons, open_base_qty, carton_barcode)
-             VALUES ($1,'SHOP-1',$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-            [batId, row.id, finalBatchNo, expDate, purStrip, costBase, ptsBase, openCartons, openBase, `CTN-${finalBatchNo}`]
-          );
-          await client.query(
-            `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
-             VALUES ($1,'SHOP-1','WHOLESALE',$2,$3,$4,$5,0,$5,'OPENING-STOCK',$6,$7)`,
-            [`SL-${Date.now()}`, batId, row.name, finalBatchNo, totalOpenBase, req.user.id, TODAY]
-          );
-        }
+        const stockInfo = await addStockAndOptionalSupplierPurchaseTx(client, {
+          user: req.user,
+          med: row,
+          batchNo: p.opening_batch_no,
+          expiryDate: String(p.expiry_date || '').trim(),
+          cartons: openCartons,
+          strips: openStrips,
+          purchaseRatePerStrip: p.purchase_rate_per_strip,
+          ptsPerBase: p.pts_per_base,
+          supplierId: String(p.supplier_id || '').trim(),
+          defaultRefDoc: 'OPENING-STOCK'
+        });
+        const totalOpenBase = stockInfo?.totalAddBase || 0;
 
         await writeAuditAndNotify(client, {
           user: req.user,
@@ -247,8 +347,8 @@ inventoryRouter.post(
           entity_id: row.id,
           severity: 'WARN',
           before_state: 'New Medicine',
-          after_state: `${row.name} (PTR ₹${row.ptr_per_strip}${totalOpenBase > 0 ? `, Opening ${totalOpenBase} ${row.base_unit}s` : ''})`,
-          after_json: { ...row, opening_base: totalOpenBase }
+          after_state: `${row.name} (PTR ₹${row.ptr_per_strip}${totalOpenBase > 0 ? `, Opening ${totalOpenBase} ${row.base_unit}s${stockInfo.supplierName ? ` · ${stockInfo.supplierName}` : ''}` : ''})`,
+          after_json: { ...row, opening_base: totalOpenBase, ref_doc: stockInfo?.refDoc || '' }
         });
         return row;
       });
@@ -259,7 +359,7 @@ inventoryRouter.post(
   }
 );
 
-// POST /api/v1/inventory/batches — Direct Batch & Expiry Stock Entry on Existing Medicine
+// POST /api/v1/inventory/batches — Direct Batch & Expiry Stock Entry on Existing Medicine (with Optional Supplier)
 inventoryRouter.post(
   '/batches',
   requireAuth,
@@ -283,61 +383,38 @@ inventoryRouter.post(
         const med = medRes.rows[0];
         if (!med) throw Object.assign(new Error('Medicine not found.'), { status: 404 });
 
-        const addOpenBase = addStrips * Number(med.tabs_per_strip);
-        const totalAddBase = addCartons * Number(med.strips_per_box) * Number(med.tabs_per_strip) + addOpenBase;
-        const purStrip = round2(Number(p.purchase_rate_per_strip) || Number(med.ptr_per_strip) * 0.85);
-        const costBase = round2(purStrip / Number(med.tabs_per_strip));
-        const ptsBase = round2(Number(p.pts_per_base) || Number(med.ptr_per_strip) / Number(med.tabs_per_strip));
-
-        const existingRes = await client.query(
-          'SELECT * FROM batches WHERE shop_id = $1 AND medicine_id = $2 AND batch_no = $3 FOR UPDATE',
-          ['SHOP-1', med.id, batchNo]
-        );
-        let target = existingRes.rows[0];
-        let balanceBase = totalAddBase;
-
-        if (target) {
-          const nextCartons = Number(target.sealed_cartons) + addCartons;
-          const nextOpen = Number(target.open_base_qty) + addOpenBase;
-          const upd = await client.query(
-            `UPDATE batches
-             SET sealed_cartons = $1, open_base_qty = $2, expiry_date = $3,
-                 purchase_rate_per_strip = $4, cost_per_base = $5, pts_per_base = $6, updated_at = NOW()
-             WHERE id = $7
-             RETURNING *`,
-            [nextCartons, nextOpen, expiryDate, purStrip, costBase, ptsBase, target.id]
-          );
-          target = upd.rows[0];
-          balanceBase = getBatchTotalBase(target, med);
-        } else {
-          const batId = `BAT-${Date.now().toString().slice(-5)}-${crypto.randomBytes(1).toString('hex')}`;
-          const ins = await client.query(
-            `INSERT INTO batches (id, shop_id, medicine_id, batch_no, expiry_date, purchase_rate_per_strip, cost_per_base, pts_per_base, sealed_cartons, open_base_qty, carton_barcode)
-             VALUES ($1,'SHOP-1',$2,$3,$4,$5,$6,$7,$8,$9,$10)
-             RETURNING *`,
-            [batId, med.id, batchNo, expiryDate, purStrip, costBase, ptsBase, addCartons, addOpenBase, `CTN-${batchNo}`]
-          );
-          target = ins.rows[0];
-        }
-
-        await client.query(
-          `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
-           VALUES ($1,'SHOP-1','WHOLESALE',$2,$3,$4,$5,0,$6,'DIRECT-STOCK',$7,$8)`,
-          [`SL-${Date.now()}`, target.id, med.name, batchNo, totalAddBase, balanceBase, req.user.id, TODAY]
-        );
+        const stockInfo = await addStockAndOptionalSupplierPurchaseTx(client, {
+          user: req.user,
+          med,
+          batchNo,
+          expiryDate,
+          cartons: addCartons,
+          strips: addStrips,
+          purchaseRatePerStrip: p.purchase_rate_per_strip,
+          ptsPerBase: p.pts_per_base,
+          supplierId: String(p.supplier_id || '').trim(),
+          defaultRefDoc: 'DIRECT-STOCK'
+        });
 
         await writeAuditAndNotify(client, {
           user: req.user,
           action_type: 'BATCH_STOCK_ADDED',
           entity_type: 'Batch',
-          entity_id: target.id,
+          entity_id: stockInfo.target.id,
           severity: 'WARN',
-          before_state: `${med.name} (${batchNo})`,
-          after_state: `+${totalAddBase} ${med.base_unit}s (Exp ${expiryDate})`,
-          after_json: { batch_id: target.id, medicine: med.name, batch_no: batchNo, expiry_date: expiryDate, added_base: totalAddBase }
+          before_state: `${med.name} (${stockInfo.finalBatchNo})`,
+          after_state: `+${stockInfo.totalAddBase} ${med.base_unit}s (Exp ${expiryDate}${stockInfo.supplierName ? ` · ${stockInfo.supplierName}` : ''})`,
+          after_json: {
+            batch_id: stockInfo.target.id,
+            medicine: med.name,
+            batch_no: stockInfo.finalBatchNo,
+            expiry_date: expiryDate,
+            added_base: stockInfo.totalAddBase,
+            ref_doc: stockInfo.refDoc
+          }
         });
 
-        return sanitizeBatchForUser(target, req.user);
+        return sanitizeBatchForUser(stockInfo.target, req.user);
       });
 
       res.status(201).json({ batch });

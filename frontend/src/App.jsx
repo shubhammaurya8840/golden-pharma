@@ -80,6 +80,7 @@ export default function App() {
   const [toasts, setToasts] = useState([]);
   const [openDoc, setOpenDoc] = useState(null);
   const [notifOpen, setNotifOpen] = useState(false);
+  const sessionEpochRef = React.useRef(0);
 
   // Modals: Medicine / Stock Batch / Party / Payment
   const [medModal, setMedModal] = useState(null);
@@ -96,15 +97,22 @@ export default function App() {
   }, []);
 
   const refreshState = useCallback(async ({ silent = false } = {}) => {
+    const epoch = sessionEpochRef.current;
     if (!getAuthToken()) return;
     if (!silent) setLoadingState(true);
     try {
       const data = await apiRequest('/state');
+      if (epoch !== sessionEpochRef.current || !getAuthToken()) return;
       if (data.user) {
-        setUser(prev => (prev ? { ...prev, ...data.user } : data.user));
+        setUser(prev => {
+          if (!prev || epoch !== sessionEpochRef.current) return null;
+          if (JSON.stringify(prev) === JSON.stringify({ ...prev, ...data.user })) return prev;
+          return { ...prev, ...data.user };
+        });
       }
       setDb(prev => ({ ...prev, ...data }));
     } catch (err) {
+      if (epoch !== sessionEpochRef.current || !getAuthToken()) return;
       if (err.status === 401) {
         setAuthToken('');
         try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
@@ -125,15 +133,16 @@ export default function App() {
   }, [user]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user?.id) return;
     refreshState();
     const timer = setInterval(() => {
       refreshState({ silent: true });
     }, 10000);
     return () => clearInterval(timer);
-  }, [user, refreshState]);
+  }, [user?.id, refreshState]);
 
   function handleLogin(u, token) {
+    sessionEpochRef.current += 1;
     setAuthToken(token);
     setUser(u);
     setTab('overview');
@@ -141,12 +150,19 @@ export default function App() {
   }
 
   function handleSignOut() {
+    sessionEpochRef.current += 1;
     setAuthToken('');
     try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
+    setLoadingState(false);
     setUser(null);
     setDb(emptyDbState());
     setNotifOpen(false);
     setOpenDoc(null);
+    setMedModal(null);
+    setStockModal(null);
+    setPartyModal(null);
+    setPayModal(null);
+    setSidebarOpen(false);
   }
 
   function navigateTo(nextTab, opts = {}) {
@@ -406,7 +422,11 @@ export default function App() {
       payload.expiry_date = f.expiryDate?.value || '';
       payload.opening_cartons = Math.max(0, Number(f.openingCartons?.value) || 0);
       payload.opening_strips = Math.max(0, Number(f.openingStrips?.value) || 0);
-      payload.purchase_rate_per_strip = Number(f.purchaseRate?.value) || round2(payload.ptr_per_strip * 0.85);
+      payload.supplier_id = f.supplierId?.value || '';
+      const rawPur = f.purchaseRate?.value;
+      payload.purchase_rate_per_strip = rawPur !== '' && rawPur !== undefined
+        ? Number(rawPur)
+        : round2(payload.ptr_per_strip * 0.85);
     }
     try {
       if (medModal.mode === 'edit') {
@@ -416,7 +436,7 @@ export default function App() {
         await apiRequest('/inventory/medicines', { method: 'POST', body: JSON.stringify(payload) });
         toast(
           payload.opening_cartons > 0 || payload.opening_strips > 0
-            ? `Added ${payload.name} with opening batch & expiry.`
+            ? `Added ${payload.name} with batch & expiry (${payload.expiry_date}).`
             : `Added ${payload.name} to Medicine Master.`,
           'ok'
         );
@@ -432,12 +452,18 @@ export default function App() {
     e.preventDefault();
     if (!canEditInv || !stockModal) return;
     const f = e.target;
+    const cartons = Math.max(0, Number(f.cartons.value) || 0);
+    const strips = Math.max(0, Number(f.strips.value) || 0);
+    if (cartons === 0 && strips === 0) {
+      return toast('Enter Cartons or Strips greater than 0.', 'err');
+    }
     const payload = {
       medicine_id: stockModal.id,
       batch_no: f.batchNo.value.trim().toUpperCase(),
       expiry_date: f.expiryDate.value,
-      sealed_cartons: Math.max(0, Number(f.cartons.value) || 0),
-      open_strips: Math.max(0, Number(f.strips.value) || 0),
+      sealed_cartons: cartons,
+      open_strips: strips,
+      supplier_id: f.supplierId?.value || '',
       purchase_rate_per_strip: Number(f.purchaseRate.value) || round2(stockModal.ptr_per_strip * 0.85),
       pts_per_base: Number(f.ptsBase.value) || round2(stockModal.ptr_per_strip / Math.max(1, stockModal.tabs_per_strip))
     };
@@ -872,37 +898,79 @@ export default function App() {
                   </div>
                 </div>
 
-                {medModal.mode === 'add' && (
+                {medModal.mode === 'add' ? (
                   <div className="glass-well stack-sm" style={{ padding: '12px 14px', marginTop: 4 }}>
                     <div className="cell-title" style={{ fontSize: 12.5 }}>
-                      Opening Batch &amp; Expiry (Optional — makes medicine ready to sell immediately)
+                      Batch, Expiry &amp; Opening Stock (Supplier Optional)
                     </div>
                     <div className="grid-3">
                       <div className="field">
                         <label className="label">Batch No.</label>
-                        <input name="openingBatchNo" className="input mono" placeholder="e.g. BT-2612" defaultValue={`BT-${TODAY.slice(2, 7).replace('-', '')}`} />
+                        <input name="openingBatchNo" className="input mono" placeholder="Auto or e.g. BT-2612" />
                       </div>
                       <div className="field">
                         <label className="label">Expiry Date</label>
-                        <input name="expiryDate" type="date" className="input" defaultValue={addDays(TODAY, 365)} />
+                        <input name="expiryDate" type="date" className="input" min={TODAY} defaultValue={addDays(TODAY, 365)} />
                       </div>
                       <div className="field">
-                        <label className="label">Purchase Rate / Strip (₹)</label>
-                        <input name="purchaseRate" type="number" step="0.5" min="0" className="input num" defaultValue={63.5} />
+                        <label className="label">Supplier (Optional)</label>
+                        <select name="supplierId" className="select" defaultValue="">
+                          <option value="">-- Optional (Opening Stock) --</option>
+                          {db.parties.filter(p => p.type === 'Supplier').map(s => (
+                            <option key={s.id} value={s.id}>{s.name}</option>
+                          ))}
+                        </select>
                       </div>
                     </div>
-                    <div className="grid-2">
+                    <div className="grid-3">
                       <div className="field">
-                        <label className="label">Opening Sealed Cartons</label>
+                        <label className="label">Cartons</label>
                         <input name="openingCartons" type="number" min="0" className="input num" defaultValue={0} />
                       </div>
                       <div className="field">
-                        <label className="label">Opening Strips</label>
-                        <input name="openingStrips" type="number" min="0" className="input num" defaultValue={10} />
+                        <label className="label">Strips</label>
+                        <input name="openingStrips" type="number" min="0" className="input num" defaultValue={0} />
+                      </div>
+                      <div className="field">
+                        <label className="label">Pur. Rate / Strip (₹)</label>
+                        <input name="purchaseRate" type="number" step="0.01" min="0" className="input num" placeholder="Auto 85% PTR" />
                       </div>
                     </div>
                   </div>
-                )}
+                ) : (() => {
+                  const medBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id && b.medicine_id === medModal.data?.id);
+                  return (
+                    <div className="glass-well stack-xs" style={{ padding: '10px 14px', marginTop: 4 }}>
+                      <div className="toolbar">
+                        <div className="cell-title" style={{ fontSize: 12.5 }}>
+                          Existing Batches &amp; Expiry ({medBatches.length})
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-tint btn--xs"
+                          onClick={() => {
+                            const targetMed = medModal.data;
+                            setMedModal(null);
+                            setStockModal(targetMed);
+                          }}
+                        >
+                          + Add Stock / Expiry
+                        </button>
+                      </div>
+                      {medBatches.length === 0 ? (
+                        <div className="cell-sub">No batches added yet. Click &quot;+ Add Stock / Expiry&quot; to add batch &amp; expiry date.</div>
+                      ) : (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                          {medBatches.map(b => (
+                            <span key={b.id} className="badge badge--neutral mono">
+                              {b.batch_no} · Exp {b.expiry_date} ({b.sealed_cartons}C+{b.open_base_qty}U)
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
               <div className="modal-foot">
                 <button type="button" className="btn btn-glass" onClick={() => setMedModal(null)}>Cancel</button>
@@ -916,7 +984,7 @@ export default function App() {
       {/* Add Stock & Expiry Batch Modal */}
       {stockModal && (
         <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setStockModal(null); }}>
-          <div className="modal" style={{ maxWidth: 520 }}>
+          <div className="modal" style={{ maxWidth: 540 }}>
             <div className="modal-head">
               <div>
                 <h3 className="panel-title">Add Batch &amp; Expiry Stock</h3>
@@ -926,14 +994,23 @@ export default function App() {
             </div>
             <form onSubmit={saveStockModal}>
               <div className="modal-body stack-sm">
+                <div className="field">
+                  <label className="label">Supplier (Optional)</label>
+                  <select name="supplierId" className="select" defaultValue="">
+                    <option value="">-- Optional (Direct / Opening Stock without Supplier Bill) --</option>
+                    {db.parties.filter(p => p.type === 'Supplier').map(s => (
+                      <option key={s.id} value={s.id}>{s.name} ({s.state})</option>
+                    ))}
+                  </select>
+                </div>
                 <div className="grid-2">
                   <div className="field">
                     <label className="label">Batch No.</label>
-                    <input name="batchNo" required className="input mono" placeholder="e.g. BT-2612" defaultValue={`BT-${TODAY.slice(2, 7).replace('-', '')}`} />
+                    <input name="batchNo" required className="input mono" placeholder="e.g. BT-2612" />
                   </div>
                   <div className="field">
                     <label className="label">Expiry Date</label>
-                    <input name="expiryDate" type="date" required className="input" defaultValue={addDays(TODAY, 365)} />
+                    <input name="expiryDate" type="date" required min={TODAY} className="input" defaultValue={addDays(TODAY, 365)} />
                   </div>
                 </div>
                 <div className="grid-2">
@@ -943,7 +1020,7 @@ export default function App() {
                   </div>
                   <div className="field">
                     <label className="label">Strips</label>
-                    <input name="strips" type="number" min="0" required className="input num" defaultValue={20} />
+                    <input name="strips" type="number" min="0" required className="input num" defaultValue={0} />
                   </div>
                 </div>
                 <div className="grid-2">
