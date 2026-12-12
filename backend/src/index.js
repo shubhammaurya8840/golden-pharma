@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './env.js';
 import app from './app.js';
 import { ensureSchema } from './db.js';
 import { ensureSeeded } from './seed.js';

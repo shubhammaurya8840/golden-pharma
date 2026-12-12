@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { query } from './db.js';
-import { getTodayStr } from '../src/utils/pharmaMath.js';
+import { getTodayStr } from './utils/pharmaMath.js';
 
 const SECRET = process.env.JWT_SECRET || 'gp-dev-secret-change-in-production';
 

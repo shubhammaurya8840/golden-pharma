@@ -13,7 +13,7 @@ import {
   writeAuditAndNotify
 } from '../security.js';
 import { deductStockTx } from './inventory.js';
-import { TODAY, addDays, getBatchTotalBase, isDLExpired, round2, tabsPerCarton } from '../../src/utils/pharmaMath.js';
+import { TODAY, addDays, getBatchTotalBase, isDLExpired, round2, tabsPerCarton } from '../utils/pharmaMath.js';
 
 export const erpRouter = express.Router();
 

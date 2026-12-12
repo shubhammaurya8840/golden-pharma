@@ -3,8 +3,8 @@ import { spawn } from 'node:child_process';
 const isWin = process.platform === 'win32';
 const npmCmd = isWin ? 'npm.cmd' : 'npm';
 
-const apiProc = spawn(process.execPath, ['server/index.js'], { stdio: 'inherit' });
-const viteProc = spawn(npmCmd, ['run', 'dev:client'], { stdio: 'inherit', shell: isWin });
+const apiProc = spawn(process.execPath, ['backend/src/index.js'], { stdio: 'inherit' });
+const viteProc = spawn(npmCmd, ['--workspace=frontend', 'run', 'dev'], { stdio: 'inherit', shell: isWin });
 
 function shutdown() {
   if (!apiProc.killed) apiProc.kill();

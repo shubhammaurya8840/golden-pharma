@@ -14,7 +14,7 @@ import {
   getBatchTotalBase,
   getExpiryStatus,
   round2
-} from '../../src/utils/pharmaMath.js';
+} from '../utils/pharmaMath.js';
 
 export const inventoryRouter = express.Router();
 

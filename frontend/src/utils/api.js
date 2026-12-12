@@ -1,4 +1,6 @@
 const TOKEN_KEY = 'gp_auth_token_v1';
+const RAW_BASE = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) || '';
+const API_BASE = RAW_BASE.replace(/\/+$/, '');
 
 export function getAuthToken() {
   try {
@@ -17,7 +19,7 @@ export function setAuthToken(token) {
 
 export async function apiRequest(path, options = {}) {
   const token = getAuthToken();
-  const res = await fetch(`/api/v1${path}`, {
+  const res = await fetch(`${API_BASE}/api/v1${path}`, {
     ...options,
     headers: {
       'Content-Type': 'application/json',

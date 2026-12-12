@@ -1,7 +1,7 @@
 import { withTx, query } from './db.js';
 import { hashPassword } from './security.js';
-import { createInitialDb, SHOPS } from '../src/data/seedData.js';
-import { TODAY, addDays } from '../src/utils/pharmaMath.js';
+import { createInitialDb, SHOPS } from './data/seedData.js';
+import { TODAY, addDays } from './utils/pharmaMath.js';
 
 let seedPromise = null;
 
