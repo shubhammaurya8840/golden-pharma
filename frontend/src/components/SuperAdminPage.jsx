@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { apiRequest } from '../utils/api';
-import { fmtINR } from '../utils/pharmaMath';
+import { fmtDate, fmtINR, fmtStamp } from '../utils/pharmaMath';
 import { PERMISSION_CATALOG } from '../utils/permissions';
 import PaginationBar, { usePagination } from './PaginationBar';
 
@@ -156,6 +156,9 @@ function formatReadableValue(key, val, users = []) {
   if (key === 'direction') return val === 'pay' ? 'Paid to Supplier' : 'Received from Customer';
   if (key === 'status') return STATUS_LABELS[val] || String(val);
   if (key === 'gst_rate') return `${Number(val)}%`;
+  if (key === 'date' || key === 'expiry_date' || key === 'business_date' || key === 'due_date') {
+    return fmtDate(val);
+  }
   if (key === 'permissions' && typeof val === 'object') {
     const enabled = PERMISSION_CATALOG.filter(p => val[p.key]).map(p => p.label);
     if (enabled.length === PERMISSION_CATALOG.length) return 'All Permissions Enabled';
@@ -361,7 +364,7 @@ export default function SuperAdminPage({ db, onToast }) {
                       onClick={() => setInspectLog(log)}
                       style={{ cursor: 'pointer' }}
                     >
-                      <td data-label="Time" className="mono secondary">{log.timestamp}</td>
+                      <td data-label="Time" className="mono secondary date-nowrap">{fmtStamp(log.timestamp)}</td>
                       <td data-label="Staff">
                         <div className="cell-title">{log.actor_name}</div>
                         <div className="cell-sub">{log.actor_role}</div>
@@ -414,7 +417,7 @@ export default function SuperAdminPage({ db, onToast }) {
                 <div>
                   <h3 className="panel-title">{formatActionTitle(inspectLog.action_type)}</h3>
                   <div className="cell-sub">
-                    Done by <strong>{inspectLog.actor_name}</strong> ({inspectLog.actor_role}) at {inspectLog.timestamp}
+                    Done by <strong>{inspectLog.actor_name}</strong> ({inspectLog.actor_role}) at <span className="date-nowrap">{fmtStamp(inspectLog.timestamp)}</span>
                   </div>
                 </div>
                 <button type="button" className="btn btn-glass btn--xs" onClick={() => setInspectLog(null)}>Close</button>

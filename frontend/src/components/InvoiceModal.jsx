@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { SHOPS } from '../data/seedData';
-import { amountInWordsINR, fmtINR, round2, toStrips } from '../utils/pharmaMath';
+import { amountInWordsINR, fmtDate, fmtINR, round2, toStrips } from '../utils/pharmaMath';
 import { printElementNode } from '../utils/printDoc';
 import PrintHeader from './PrintHeader';
 
@@ -35,7 +35,7 @@ export default function InvoiceModal({ doc, parties, medicines = [], onClose }) 
             docNo={doc.id}
             date={doc.date}
             extraLines={[
-              isSale && doc.due_date ? `Due Date: ${doc.due_date}` : '',
+              isSale && doc.due_date ? `Due Date: ${fmtDate(doc.due_date)}` : '',
               doc.supplier_inv_no ? `Sup Inv: ${doc.supplier_inv_no}` : ''
             ]}
           />
@@ -105,7 +105,7 @@ export default function InvoiceModal({ doc, parties, medicines = [], onClose }) 
                   <td>{idx + 1}</td>
                   <td style={{ fontWeight: 600 }}>{it.medicine_name}</td>
                   <td className="mono">{it.hsn || '30049099'}</td>
-                  <td className="mono">{it.batch_no} / {it.expiry_date}</td>
+                  <td className="mono date-nowrap">{it.batch_no} / {fmtDate(it.expiry_date)}</td>
                   {isSale ? (() => {
                     const med = medicines.find(m => m.id === it.medicine_id);
                     const tps = Math.max(1, Number(med?.tabs_per_strip) || 10);

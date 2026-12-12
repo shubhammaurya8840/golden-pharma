@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { getTodayStr, addDays, fmtINR } from '../utils/pharmaMath';
+import { fmtDate, getTodayStr, addDays, fmtINR } from '../utils/pharmaMath';
 import { apiRequest } from '../utils/api';
 import { printElementNode } from '../utils/printDoc';
+import { hasPerm } from '../utils/permissions';
 import PrintHeader from './PrintHeader';
 import PaginationBar, { usePagination } from './PaginationBar';
 
-export default function ReportsPage({ activeShop, onToast }) {
+export default function ReportsPage({ activeShop, user, onToast }) {
+  const isSuper = user?.role === 'SUPERADMIN';
+  const canPrintReport = !user || isSuper || hasPerm(user, 'view_reports');
   const today = getTodayStr();
   const [from, setFrom] = useState(addDays(today, -30));
   const [to, setTo] = useState(today);
@@ -62,7 +65,13 @@ export default function ReportsPage({ activeShop, onToast }) {
           <input type="date" className="input input--sm" style={{ width: 135 }} value={from} onChange={e => setFrom(e.target.value)} />
           <span className="muted" style={{ fontSize: 12 }}>to</span>
           <input type="date" className="input input--sm" style={{ width: 135 }} value={to} onChange={e => setTo(e.target.value)} />
-          <button type="button" className="btn btn-glass btn--sm" onClick={() => printElementNode(printRef.current)}>
+          <button
+            type="button"
+            className="btn btn-glass btn--sm"
+            disabled={!canPrintReport}
+            title={canPrintReport ? 'Print GST report' : 'View only — report export permission disabled'}
+            onClick={() => printElementNode(printRef.current)}
+          >
             Print Report
           </button>
         </div>
@@ -120,7 +129,7 @@ export default function ReportsPage({ activeShop, onToast }) {
                       <td data-label="Invoice #" className="mono cell-title">
                         {r.id}{' '}
                         {r.status === 'REVERSED' && <span className="badge badge--danger">REV</span>}
-                        <div className="cell-sub">{r.date}</div>
+                        <div className="cell-sub date-nowrap">{fmtDate(r.date)}</div>
                       </td>
                       <td data-label="Customer">{r.party_name}</td>
                       <td data-label="GST Type" className="mono">{r.gst_type}</td>
@@ -154,7 +163,7 @@ export default function ReportsPage({ activeShop, onToast }) {
                     <tr key={r.id}>
                       <td data-label="Purchase #" className="mono cell-title">
                         {r.id}
-                        <div className="cell-sub">{r.date} · {r.supplier_inv_no}</div>
+                        <div className="cell-sub date-nowrap">{fmtDate(r.date)} · {r.supplier_inv_no}</div>
                       </td>
                       <td data-label="Supplier">{r.supplier_name}</td>
                       <td data-label="GST Type" className="mono">{r.gst_type}</td>
@@ -221,7 +230,7 @@ export default function ReportsPage({ activeShop, onToast }) {
         <PrintHeader
           shopId={activeShop.shop_id}
           title={tab === 'sales' ? 'Sales GST Report' : tab === 'purchase' ? 'Purchase GST Report' : 'HSN Tax Summary Report'}
-          docNo={`${from} to ${to}`}
+          docNo={`${fmtDate(from)} to ${fmtDate(to)}`}
           date={today}
         />
 
@@ -261,7 +270,7 @@ export default function ReportsPage({ activeShop, onToast }) {
               {report.salesRows.map(r => (
                 <tr key={r.id}>
                   <td className="mono">{r.id} {r.status === 'REVERSED' ? '(REV)' : ''}</td>
-                  <td>{r.date}</td>
+                  <td className="date-nowrap">{fmtDate(r.date)}</td>
                   <td>{r.party_name}</td>
                   <td>{r.gst_type}</td>
                   <td className="num">{fmtINR(r.subtotal)}</td>
@@ -290,7 +299,7 @@ export default function ReportsPage({ activeShop, onToast }) {
               {report.purchaseRows.map(r => (
                 <tr key={r.id}>
                   <td className="mono">{r.id}</td>
-                  <td>{r.date}</td>
+                  <td className="date-nowrap">{fmtDate(r.date)}</td>
                   <td>{r.supplier_name}</td>
                   <td className="mono">{r.supplier_inv_no}</td>
                   <td className="num">{fmtINR(r.subtotal)}</td>

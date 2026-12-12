@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { SHOPS } from './data/seedData';
-import { getTodayStr, addDays, round2 } from './utils/pharmaMath';
+import { getTodayStr, addDays, fmtDate, fmtStamp, round2 } from './utils/pharmaMath';
 import { apiRequest, getAuthToken, setAuthToken } from './utils/api';
 import { hasPerm } from './utils/permissions';
 import LoginView from './components/LoginView';
@@ -58,13 +58,13 @@ function loadSession() {
 
 const NAV_ITEMS = [
   { id: 'overview', label: 'Overview', allow: () => true },
-  { id: 'sales', label: 'Sales Bill', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'create_sales') },
-  { id: 'purchase', label: 'Purchase & PO', allow: u => u.role !== 'SUPERADMIN' && hasPerm(u, 'create_purchase') },
-  { id: 'inventory', label: 'Inventory', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'view_inventory') },
-  { id: 'returns', label: 'Returns & Cancels', allow: u => u.role !== 'SUPERADMIN' && hasPerm(u, 'edit_delete_sales') },
-  { id: 'parties', label: 'Parties & Khata', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'manage_parties') || hasPerm(u, 'create_sales') },
-  { id: 'closings', label: 'Closings', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'submit_eod') || hasPerm(u, 'approve_requests') },
-  { id: 'reports', label: 'Reports', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'view_reports') },
+  { id: 'sales', label: 'Sales Bill', allow: () => true },
+  { id: 'purchase', label: 'Purchase & PO', allow: u => u.role === 'ADMIN' || (u.role !== 'SUPERADMIN' && hasPerm(u, 'create_purchase')) },
+  { id: 'inventory', label: 'Inventory', allow: () => true },
+  { id: 'returns', label: 'Returns & Cancels', allow: u => u.role !== 'SUPERADMIN' },
+  { id: 'parties', label: 'Parties & Khata', allow: () => true },
+  { id: 'closings', label: 'Closings', allow: () => true },
+  { id: 'reports', label: 'Reports', allow: u => u.role === 'SUPERADMIN' || u.role === 'ADMIN' || hasPerm(u, 'view_reports') },
   { id: 'users', label: 'Users', allow: u => u.role === 'SUPERADMIN' },
   { id: 'superadmin', label: 'Oversight Logs', allow: u => u.role === 'SUPERADMIN' }
 ];
@@ -203,7 +203,7 @@ export default function App() {
   const canCreatePurchase = !isSuper && hasPerm(user, 'create_purchase');
   const canManageParties = !isSuper && hasPerm(user, 'manage_parties');
   const canApprove = !isSuper && hasPerm(user, 'approve_requests');
-  const canViewReports = isSuper || hasPerm(user, 'view_reports');
+  const canViewReports = isSuper || user.role === 'ADMIN' || hasPerm(user, 'view_reports');
   const canManageUsers = isSuper;
   const activeShop = db.shop || SHOPS[0];
   const visibleNav = NAV_ITEMS.filter(n => n.allow(user));
@@ -219,7 +219,7 @@ export default function App() {
   );
   const isDayEndLocked = Boolean(priorPending || todayMismatch);
   const pendingLockReason = priorPending
-    ? `Prior day closing (${priorPending.business_date}) is ${priorPending.status}. Complete and reconcile Day-End Cash/UPI tally to unlock billing.`
+    ? `Prior day closing (${fmtDate(priorPending.business_date)}) is ${priorPending.status}. Complete and reconcile Day-End Cash/UPI tally to unlock billing.`
     : todayMismatch
       ? `Today's Cash/UPI closing is MISMATCHED and requires Admin review.`
       : '';
@@ -434,7 +434,7 @@ export default function App() {
     };
     try {
       await apiRequest('/inventory/batches', { method: 'POST', body: JSON.stringify(payload) });
-      toast(`Added stock batch ${payload.batch_no} (Exp ${payload.expiry_date}) to ${stockModal.name}.`, 'ok');
+      toast(`Added stock batch ${payload.batch_no} (Exp ${fmtDate(payload.expiry_date)}) to ${stockModal.name}.`, 'ok');
       setStockModal(null);
       await refreshState({ silent: true });
     } catch (err) {
@@ -704,7 +704,7 @@ export default function App() {
               )}
 
               {currentTab === 'reports' && canViewReports && (
-                <ReportsPage activeShop={activeShop} onToast={toast} />
+                <ReportsPage activeShop={activeShop} user={user} onToast={toast} />
               )}
 
               {currentTab === 'users' && canManageUsers && (
@@ -764,7 +764,7 @@ export default function App() {
                       </div>
                       <div style={{ fontSize: 12, marginTop: 4, color: 'var(--ink-2)' }}>{n.message}</div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
-                        <span className="cell-sub mono">{String(n.created_at || '').slice(0, 16).replace('T', ' ')}</span>
+                        <span className="cell-sub mono date-nowrap">{fmtStamp(n.created_at)}</span>
                         {!isRead && (
                           <button type="button" className="btn-link" onClick={() => markNotificationRead(n.id)}>
                             Mark Read
@@ -1162,7 +1162,7 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
                       const totStr = round2((Number(b.sealed_cartons) * safeSpb) + (Number(b.open_base_qty) / safeTabs));
                       return (
                         <span key={b.id} className="badge badge--neutral mono">
-                          {b.batch_no} · Exp {b.expiry_date} ({totStr} Str)
+                          {b.batch_no} · Exp {fmtDate(b.expiry_date)} ({totStr} Str)
                         </span>
                       );
                     })}

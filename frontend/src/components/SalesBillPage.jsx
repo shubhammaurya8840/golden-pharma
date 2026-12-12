@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   addDays,
   deductBatchBaseTablets,
+  fmtDate,
   formatStripQty,
   fmtINR,
   getBatchTotalBase,
@@ -272,17 +273,15 @@ export default function SalesBillPage({
     }
   }
 
-  const canSave = !isDayEndLocked && selectedCustomer && !dlExpired && calcLines.mapped.length > 0 && !calcLines.hasError && !calcLines.receivedInvalid;
+  const canSave = canCreateSales && !isDayEndLocked && selectedCustomer && !dlExpired && calcLines.mapped.length > 0 && !calcLines.hasError && !calcLines.receivedInvalid;
 
   return (
     <div className="container stack-md">
       <div className="toolbar">
         <div className="seg-group">
-          {canCreateSales && (
-            <button type="button" className={`seg-btn ${subTab === 'new' ? 'active' : ''}`} onClick={() => setSubTab('new')}>
-              New Sales Bill
-            </button>
-          )}
+          <button type="button" className={`seg-btn ${subTab === 'new' ? 'active' : ''}`} onClick={() => setSubTab('new')}>
+            New Sales Bill
+          </button>
           <button type="button" className={`seg-btn ${subTab === 'history' ? 'active' : ''}`} onClick={() => setSubTab('history')}>
             Sales History ({shopInvoices.length})
           </button>
@@ -322,7 +321,7 @@ export default function SalesBillPage({
                     const due = round2(inv.total - (inv.paid || 0));
                     return (
                       <tr key={inv.id}>
-                        <td data-label="Invoice #" className="mono cell-title">{inv.id}<div className="cell-sub">{inv.date}</div></td>
+                        <td data-label="Invoice #" className="mono cell-title">{inv.id}<div className="cell-sub date-nowrap">{fmtDate(inv.date)}</div></td>
                         <td data-label="Customer" className="cell-title">{inv.party_name}</td>
                         <td data-label="Items">
                           {inv.items.map((it, i) => {
@@ -408,8 +407,8 @@ export default function SalesBillPage({
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span className="muted">Drug Licence</span>
-                <span className="mono" style={{ fontWeight: 600, color: dlExpired ? 'var(--danger)' : 'var(--ok)' }}>
-                  {selectedCustomer.dlNo} ({dlExpired ? `Expired ${selectedCustomer.dlExpiry}` : `Valid till ${selectedCustomer.dlExpiry}`})
+                <span className="mono date-nowrap" style={{ fontWeight: 600, color: dlExpired ? 'var(--danger)' : 'var(--ok)' }}>
+                  {selectedCustomer.dlNo} ({dlExpired ? `Expired ${fmtDate(selectedCustomer.dlExpiry)}` : `Valid till ${fmtDate(selectedCustomer.dlExpiry)}`})
                 </span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -484,7 +483,7 @@ export default function SalesBillPage({
                           <div style={{ textAlign: 'right' }}>
                             {fefo ? (
                               <>
-                                <span className="badge badge--accent">FEFO: {fefo.batch_no} · Exp {fefo.expiry_date}</span>
+                                <span className="badge badge--accent date-nowrap">FEFO: {fefo.batch_no} · Exp {fmtDate(fefo.expiry_date)}</span>
                                 <div className="cell-sub">{formatStripQty(fefoBase, m)}</div>
                               </>
                             ) : (
@@ -562,7 +561,7 @@ export default function SalesBillPage({
                             const blocked = st.code === 'EXPIRED' || base <= 0;
                             return (
                               <option key={b.id} value={b.id} disabled={blocked}>
-                                {b.batch_no} · {b.expiry_date} {st.code === 'EXPIRED' ? '(Expired)' : `(${toStrips(base, l.med)} Str)`}
+                                {b.batch_no} · {fmtDate(b.expiry_date)} {st.code === 'EXPIRED' ? '(Expired)' : `(${toStrips(base, l.med)} Str)`}
                               </option>
                             );
                           })}
@@ -662,7 +661,7 @@ export default function SalesBillPage({
                           const blocked = st.code === 'EXPIRED' || base <= 0;
                           return (
                             <option key={b.id} value={b.id} disabled={blocked}>
-                              {b.batch_no} · {b.expiry_date} {st.code === 'EXPIRED' ? '(Expired)' : `(${toStrips(base, l.med)} Str)`}
+                              {b.batch_no} · {fmtDate(b.expiry_date)} {st.code === 'EXPIRED' ? '(Expired)' : `(${toStrips(base, l.med)} Str)`}
                             </option>
                           );
                         })}
@@ -765,9 +764,10 @@ export default function SalesBillPage({
               className="btn btn-primary btn--full"
               style={{ marginTop: 6 }}
               disabled={!canSave}
+              title={!canCreateSales ? 'Billing edit permission disabled by Super Admin' : ''}
               onClick={handleSave}
             >
-              Save &amp; Print Tax Invoice
+              {canCreateSales ? 'Save & Print Tax Invoice' : 'Save Disabled (View Only)'}
             </button>
           </div>
         </div>

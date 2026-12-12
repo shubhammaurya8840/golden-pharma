@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { getTodayStr, addDays, daysUntil, fmtINR, round2 } from '../utils/pharmaMath';
+import { getTodayStr, addDays, daysUntil, fmtDate, fmtINR, round2 } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
 import PaginationBar, { usePagination } from './PaginationBar';
 
@@ -15,23 +15,14 @@ export default function PurchasePage({
   onOpenDoc,
   onToast
 }) {
-  if (user.role === 'SUPERADMIN' || !hasPerm(user, 'create_purchase')) {
-    return (
-      <div className="container">
-        <div className="glass-panel panel-pad" style={{ maxWidth: 480, margin: '40px auto', textAlign: 'center' }}>
-          <h2 className="panel-title">Purchase Access Restricted</h2>
-          <p className="muted" style={{ fontSize: 13 }}>Only authorized Admin / Purchase staff can record supplier purchases, import CSV invoices, or close pending POs.</p>
-        </div>
-      </div>
-    );
-  }
+  const canCreatePurchase = user.role !== 'SUPERADMIN' && hasPerm(user, 'create_purchase');
 
   const suppliers = db.parties.filter(p => p.type === 'Supplier');
   const pendingPOs = db.pending_pos.filter(po => po.shop_id === activeShop.shop_id && po.status === 'PENDING');
   const shopPurchases = db.purchases.filter(p => p.shop_id === activeShop.shop_id);
   const today = getTodayStr();
 
-  const [subTab, setSubTab] = useState('entry'); // 'entry' | 'pending' | 'history'
+  const [subTab, setSubTab] = useState(canCreatePurchase ? 'entry' : 'history'); // 'entry' | 'pending' | 'history'
   const [histSearch, setHistSearch] = useState('');
   const [supplierId, setSupplierId] = useState(suppliers[0]?.id || '');
   const [supInvNo, setSupInvNo] = useState(`GP-IN-${today.slice(2, 7).replace('-', '')}-01`);
@@ -283,13 +274,13 @@ export default function PurchasePage({
 
         {subTab === 'entry' && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-glass btn--sm" onClick={() => setShowCsvModal(true)}>
+            <button type="button" className="btn btn-glass btn--sm" disabled={!canCreatePurchase} onClick={() => setShowCsvModal(true)}>
               Import CSV / Excel
             </button>
-            <button type="button" className="btn btn-glass btn--sm" onClick={onOpenAddSupplier}>
+            <button type="button" className="btn btn-glass btn--sm" disabled={!canCreatePurchase} onClick={onOpenAddSupplier}>
               + New Supplier
             </button>
-            <button type="button" className="btn btn-glass btn--sm" onClick={onOpenAddMedicine}>
+            <button type="button" className="btn btn-glass btn--sm" disabled={!canCreatePurchase} onClick={onOpenAddMedicine}>
               + New Medicine
             </button>
           </div>
@@ -329,7 +320,7 @@ export default function PurchasePage({
                     <tr key={p.id}>
                       <td data-label="Purchase #">
                         <div className="mono cell-title">{p.id}</div>
-                        <div className="cell-sub">{p.date}</div>
+                        <div className="cell-sub date-nowrap">{fmtDate(p.date)}</div>
                       </td>
                       <td data-label="Supplier">
                         <div className="cell-title">{p.supplier_name}</div>
@@ -394,7 +385,7 @@ export default function PurchasePage({
                       <td data-label="Supplier" className="cell-title">{po.supplier_name}</td>
                       <td data-label="Medicine">
                         <div className="cell-title">{po.medicine_name}</div>
-                        <div className="cell-sub mono">Batch {po.batch_no} · Exp {po.expiry_date}</div>
+                        <div className="cell-sub mono date-nowrap">Batch {po.batch_no} · Exp {fmtDate(po.expiry_date)}</div>
                       </td>
                       <td data-label="Ordered" className="num">{po.ordered_strips} Str</td>
                       <td data-label="Received" className="num">{po.received_strips} Str</td>
@@ -403,6 +394,7 @@ export default function PurchasePage({
                         <button
                           type="button"
                           className="btn btn-tint btn--xs"
+                          disabled={!canCreatePurchase}
                           onClick={() => onReceivePendingPO(po.id)}
                         >
                           Receive ({po.pending_strips} Str)
@@ -609,7 +601,9 @@ export default function PurchasePage({
                 <div className="secondary">Taxable {fmtINR(subtotal)} · {isIGST ? 'IGST' : 'CGST+SGST'} {fmtINR(totalGst)}</div>
                 <div>Total Bill: <strong>{fmtINR(totalBill)}</strong> · Payable: <strong className="text-warn">{fmtINR(payableAdded)}</strong></div>
               </div>
-              <button type="button" className="btn btn-primary" onClick={handleSave}>Save Purchase Inward</button>
+              <button type="button" className="btn btn-primary" disabled={!canCreatePurchase} onClick={handleSave}>
+                {canCreatePurchase ? 'Save Purchase Inward' : 'Save Disabled (View Only)'}
+              </button>
             </div>
           </div>
         </div>

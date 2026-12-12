@@ -4,23 +4,23 @@
    ========================================================================== */
 
 :root {
-  --bg-base: #DDE7F0;
-  --glass-bg: rgba(255, 255, 255, 0.70);
-  --glass-bg-strong: rgba(255, 255, 255, 0.88);
-  --glass-bg-soft: rgba(255, 255, 255, 0.50);
-  --glass-bg-hover: rgba(255, 255, 255, 0.84);
+  --bg-base: #D5E4F0;
+  --glass-bg: rgba(255, 255, 255, 0.36);
+  --glass-bg-strong: rgba(255, 255, 255, 0.62);
+  --glass-bg-soft: rgba(255, 255, 255, 0.24);
+  --glass-bg-hover: rgba(255, 255, 255, 0.56);
 
-  --glass-border: rgba(255, 255, 255, 0.90);
-  --line-subtle: rgba(15, 23, 42, 0.11);
-  --line-strong: rgba(15, 23, 42, 0.20);
+  --glass-border: rgba(255, 255, 255, 0.72);
+  --line-subtle: rgba(15, 23, 42, 0.13);
+  --line-strong: rgba(15, 23, 42, 0.24);
 
-  --shadow-glass: 0 8px 28px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.05);
-  --shadow-float: 0 20px 50px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
-  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --shadow-glass: 0 8px 30px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --shadow-float: 0 22px 54px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.07);
+  --specular: inset 0 1px 1px rgba(255, 255, 255, 0.88);
 
-  --ink: #0F172A;
-  --ink-2: #334155;
-  --ink-3: #475569;
+  --ink: #09111E;
+  --ink-2: #1E293B;
+  --ink-3: #334155;
 
   --accent: #0F766E;
   --accent-hover: #115E59;
@@ -68,9 +68,10 @@ html, body, #root {
 body {
   background-color: var(--bg-base);
   background-image:
-    radial-gradient(circle at 12% 10%, rgba(15, 118, 110, 0.09), transparent 42%),
-    radial-gradient(circle at 88% 18%, rgba(56, 189, 248, 0.09), transparent 40%),
-    radial-gradient(circle at 75% 88%, rgba(148, 163, 184, 0.18), transparent 46%);
+    radial-gradient(circle at 10% 10%, rgba(13, 148, 136, 0.16), transparent 44%),
+    radial-gradient(circle at 88% 16%, rgba(56, 189, 248, 0.20), transparent 44%),
+    radial-gradient(circle at 75% 88%, rgba(99, 102, 241, 0.10), transparent 48%),
+    linear-gradient(145deg, #DDEAF5 0%, #D2E1EE 50%, #DCEBF2 100%);
   background-attachment: fixed;
 }
 
@@ -86,6 +87,11 @@ button {
 
 .mono {
   font-family: var(--font-mono);
+}
+
+.date-nowrap {
+  white-space: nowrap;
+  word-break: keep-all;
 }
 
 .num {
@@ -109,8 +115,8 @@ button {
    ========================================================================== */
 .glass-panel {
   background: var(--glass-bg);
-  backdrop-filter: blur(22px) saturate(165%);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
   border: 1px solid var(--glass-border);
   box-shadow: var(--specular), var(--shadow-glass);
   border-radius: var(--r-lg);
@@ -118,7 +124,9 @@ button {
 
 .glass-well {
   background: var(--glass-bg-soft);
-  border: 1px solid var(--line-subtle);
+  backdrop-filter: blur(14px) saturate(155%);
+  -webkit-backdrop-filter: blur(14px) saturate(155%);
+  border: 1px solid rgba(255, 255, 255, 0.55);
   border-radius: var(--r-md);
 }
 
@@ -156,10 +164,10 @@ button {
   max-width: 410px;
   padding: 32px 30px 26px;
   border-radius: var(--r-xl);
-  background: rgba(255, 255, 255, 0.64);
-  backdrop-filter: blur(26px) saturate(170%);
-  -webkit-backdrop-filter: blur(26px) saturate(170%);
-  border: 1px solid rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.42);
+  backdrop-filter: blur(30px) saturate(180%);
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.78);
   box-shadow: var(--specular), var(--shadow-float);
 }
 
@@ -268,9 +276,9 @@ button {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: rgba(255, 255, 255, 0.74);
-  backdrop-filter: blur(24px) saturate(165%);
-  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  background: rgba(255, 255, 255, 0.40);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
   border: 1px solid var(--glass-border);
   box-shadow: var(--specular), var(--shadow-glass);
   border-radius: var(--r-xl);
@@ -312,16 +320,16 @@ button {
 }
 
 .nav-btn:hover {
-  background: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.40);
   color: var(--ink);
 }
 
 .nav-btn.active {
-  background: rgba(255, 255, 255, 0.84);
-  border-color: rgba(255, 255, 255, 0.95);
+  background: rgba(255, 255, 255, 0.66);
+  border-color: rgba(255, 255, 255, 0.86);
   color: var(--accent);
-  font-weight: 600;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  font-weight: 700;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
 }
 
 .nav-count {
@@ -357,9 +365,9 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  background: rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(24px) saturate(165%);
-  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  background: rgba(255, 255, 255, 0.40);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
   border: 1px solid var(--glass-border);
   box-shadow: var(--specular), var(--shadow-glass);
   border-radius: var(--r-lg);
@@ -454,8 +462,8 @@ button {
   padding: 6px 10px;
   border-radius: var(--r-sm);
   border: 1px solid var(--line-strong);
-  background: rgba(255, 255, 255, 0.80);
-  backdrop-filter: blur(8px);
+  background: rgba(255, 255, 255, 0.46);
+  backdrop-filter: blur(10px);
   color: var(--ink);
   font-size: 13px;
   outline: none;
@@ -535,6 +543,11 @@ button {
 .btn--xs { height: 25px; padding: 0 8px; font-size: 11px; }
 .btn--full { width: 100%; }
 
+.btn:disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+
 .btn-primary {
   background: rgba(15, 118, 110, 0.90);
   color: #FFFFFF;
@@ -547,20 +560,20 @@ button {
 
 .btn-primary:disabled {
   background: rgba(148, 163, 184, 0.45);
-  color: rgba(15, 23, 42, 0.42);
+  color: rgba(15, 23, 42, 0.48);
   box-shadow: none;
   cursor: not-allowed;
 }
 
 .btn-glass {
-  background: rgba(255, 255, 255, 0.56);
+  background: rgba(255, 255, 255, 0.36);
   border-color: var(--line-strong);
   color: var(--ink);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
 }
 
 .btn-glass:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.66);
 }
 
 .btn-tint {
@@ -744,8 +757,8 @@ button {
 
 .table-well {
   border-radius: var(--r-md);
-  border: 1px solid var(--line-subtle);
-  background: rgba(255, 255, 255, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.52);
+  background: rgba(255, 255, 255, 0.22);
   overflow-x: auto;
   overflow-y: visible;
   -webkit-overflow-scrolling: touch;
@@ -761,11 +774,11 @@ table.tbl {
 .tbl thead th {
   padding: 9px 10px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  color: var(--ink-3);
-  background: rgba(255, 255, 255, 0.42);
+  color: var(--ink-2);
+  background: rgba(255, 255, 255, 0.26);
   border-bottom: 1px solid var(--line-subtle);
   white-space: nowrap;
 }
@@ -906,10 +919,10 @@ table.tbl {
   flex-direction: column;
   overflow: hidden;
   border-radius: var(--r-xl);
-  background: rgba(255, 255, 255, 0.80);
-  backdrop-filter: blur(28px) saturate(175%);
-  -webkit-backdrop-filter: blur(28px) saturate(175%);
-  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.60);
+  backdrop-filter: blur(32px) saturate(185%);
+  -webkit-backdrop-filter: blur(32px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.84);
   box-shadow: var(--specular), var(--shadow-float);
 }
 
@@ -938,7 +951,7 @@ table.tbl {
   flex-shrink: 0;
   padding: 12px 20px;
   border-top: 1px solid var(--line-subtle);
-  background: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.44);
   display: flex;
   justify-content: flex-end;
   gap: 8px;
@@ -963,10 +976,10 @@ table.tbl {
   display: flex;
   flex-direction: column;
   border-radius: var(--r-xl);
-  background: rgba(255, 255, 255, 0.82);
-  backdrop-filter: blur(28px) saturate(175%);
-  -webkit-backdrop-filter: blur(28px) saturate(175%);
-  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.60);
+  backdrop-filter: blur(32px) saturate(185%);
+  -webkit-backdrop-filter: blur(32px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.84);
   box-shadow: var(--specular), var(--shadow-float);
   overflow: hidden;
 }
@@ -1142,6 +1155,13 @@ table.tbl {
   .grid-3, .perm-grid { grid-template-columns: 1fr; }
   .kpi-card { padding: 11px 12px; }
   .kpi-val { font-size: 16px; }
+  .pg-bar { justify-content: center; }
+  .backdrop { padding: 6px; }
+  .modal { max-height: 92dvh; }
+}
+
+@media screen and (max-width: 420px) {
+  .kpi-grid, .grid-4, .grid-2, .demo-grid { grid-template-columns: 1fr; }
 }
 
 /* ==========================================================================
@@ -1268,7 +1288,7 @@ table.tbl {
 }
 .pg-info {
   font-size: 12px;
-  color: var(--ink-soft);
+  color: var(--ink-2);
 }
 .pg-controls {
   display: flex;
@@ -1282,21 +1302,21 @@ table.tbl {
   padding: 0 9px;
   border-radius: 8px;
   border: 1px solid var(--line-subtle);
-  background: rgba(255, 255, 255, 0.56);
-  color: var(--ink-main);
+  background: rgba(255, 255, 255, 0.40);
+  color: var(--ink);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
-.pg-btn:hover { background: rgba(255, 255, 255, 0.85); }
+.pg-btn:hover { background: rgba(255, 255, 255, 0.72); }
 .pg-btn.is-active {
-  background: var(--brand);
+  background: var(--accent);
   color: #fff;
-  border-color: var(--brand);
+  border-color: var(--accent);
 }
 .pg-ellipsis {
   font-size: 12px;
-  color: var(--ink-muted);
+  color: var(--ink-3);
   padding: 0 4px;
 }
 

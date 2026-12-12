@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  fmtDate,
   getTodayStr,
   fmtINR,
   formatStripQty,
@@ -101,8 +102,14 @@ export default function InventoryPage({
           <button type="button" className="btn btn-glass btn--sm" onClick={() => printElementNode(stockPrintRef.current)}>
             Print
           </button>
-          {canEditInv && (
-            <button type="button" className="btn btn-primary btn--sm" onClick={onOpenAddMedicine}>
+          {!isSuper && (
+            <button
+              type="button"
+              className="btn btn-primary btn--sm"
+              disabled={!canEditInv}
+              title={canEditInv ? 'Add new medicine' : 'View only — permission disabled by Super Admin'}
+              onClick={onOpenAddMedicine}
+            >
               + Add Medicine
             </button>
           )}
@@ -136,7 +143,7 @@ export default function InventoryPage({
           </div>
 
           {(() => {
-            const showDisposeCol = canEditInv && batchesPg.pageItems.some(r => r.st.code === 'EXPIRED');
+            const showDisposeCol = !isSuper && batchesPg.pageItems.some(r => r.st.code === 'EXPIRED');
             return (
               <div className="glass-panel">
                 <div className="table-wrap">
@@ -172,7 +179,7 @@ export default function InventoryPage({
                               </td>
                               <td data-label="Batch & Expiry">
                                 <div className="mono cell-title">{b.batch_no}</div>
-                                <div className="cell-sub">{b.expiry_date} <span className={`badge ${st.badge}`}>{st.label}</span></div>
+                                <div className="cell-sub date-nowrap">{fmtDate(b.expiry_date)} <span className={`badge ${st.badge}`}>{st.label}</span></div>
                               </td>
                               <td data-label="Stock" className={`num ${isLow ? 'text-danger' : ''}`}>
                                 <div className="cell-title">{totalStr} Str</div>
@@ -185,7 +192,13 @@ export default function InventoryPage({
                               {showDisposeCol && (
                                 <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
                                   {st.code === 'EXPIRED' ? (
-                                    <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onClearExpired(b.id)}>
+                                    <button
+                                      type="button"
+                                      className="btn btn-danger-tint btn--xs"
+                                      disabled={!canEditInv}
+                                      title={canEditInv ? 'Dispose expired batch' : 'View only — permission disabled by Super Admin'}
+                                      onClick={() => onClearExpired(b.id)}
+                                    >
                                       Dispose
                                     </button>
                                   ) : (
@@ -225,7 +238,7 @@ export default function InventoryPage({
                   <th>Rack &amp; Pack</th>
                   <th>Stock &amp; Expiry</th>
                   <th className="num">PTR / MRP</th>
-                  {canEditInv && <th className="num">Edit</th>}
+                  {!isSuper && <th className="num">Edit</th>}
                 </tr>
               </thead>
               <tbody>
@@ -255,8 +268,8 @@ export default function InventoryPage({
                               {validBase > 0 ? `${toStrips(validBase, m)} Str (${formatStripQty(validBase, m)})` : '0 Valid'}
                               {medBatches.length > 1 ? ` · ${medBatches.length} batches` : ''}
                             </div>
-                            <div className="cell-sub mono">
-                              {nearest.batch_no} · Exp {nearest.expiry_date}{' '}
+                            <div className="cell-sub mono date-nowrap">
+                              {nearest.batch_no} · Exp {fmtDate(nearest.expiry_date)}{' '}
                               <span className={`badge ${nearestSt.badge}`}>{nearestSt.label}</span>
                             </div>
                           </>
@@ -268,13 +281,29 @@ export default function InventoryPage({
                         {fmtINR(m.ptr_per_strip)}
                         <div className="cell-sub">MRP {fmtINR(m.mrp_per_strip)}</div>
                       </td>
-                      {canEditInv && (
+                      {!isSuper && (
                         <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
                           <div style={{ display: 'inline-flex', gap: 6 }}>
                             {onOpenAddStock && (
-                              <button type="button" className="btn btn-tint btn--xs" onClick={() => onOpenAddStock(m)}>+ Stock</button>
+                              <button
+                                type="button"
+                                className="btn btn-tint btn--xs"
+                                disabled={!canEditInv}
+                                title={canEditInv ? 'Add stock batch' : 'View only — permission disabled by Super Admin'}
+                                onClick={() => onOpenAddStock(m)}
+                              >
+                                + Stock
+                              </button>
                             )}
-                            <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenEditMedicine(m)}>Edit</button>
+                            <button
+                              type="button"
+                              className="btn btn-glass btn--xs"
+                              disabled={!canEditInv}
+                              title={canEditInv ? 'Edit medicine master' : 'View only — permission disabled by Super Admin'}
+                              onClick={() => onOpenEditMedicine(m)}
+                            >
+                              Edit
+                            </button>
                           </div>
                         </td>
                       )}
@@ -311,12 +340,12 @@ export default function InventoryPage({
                   <th className="num">Qty (Strips)</th>
                   <th className="num">Credit Value</th>
                   <th>Status</th>
-                  {canApprove && <th className="num">Inspection</th>}
+                  {!isSuper && <th className="num">Inspection</th>}
                 </tr>
               </thead>
               <tbody>
                 {qrnPg.pageItems.length === 0 ? (
-                  <tr><td colSpan={canApprove ? 7 : 6} className="empty-cell">No items in quarantine.</td></tr>
+                  <tr><td colSpan={!isSuper ? 7 : 6} className="empty-cell">No items in quarantine.</td></tr>
                 ) : (
                   qrnPg.pageItems.map(q => {
                     const med = db.medicines.find(m => m.id === q.medicine_id);
@@ -336,14 +365,26 @@ export default function InventoryPage({
                             {q.status === 'QUARANTINE' ? 'Pending Approval' : q.status === 'APPROVED_RESTOCK' ? 'Approved & Credited' : 'Scrapped'}
                           </span>
                         </td>
-                        {canApprove && (
+                        {!isSuper && (
                           <td data-label="Inspection" className="num" style={{ whiteSpace: 'nowrap' }}>
                             {q.status === 'QUARANTINE' ? (
                               <div style={{ display: 'inline-flex', gap: 6 }}>
-                                <button type="button" className="btn btn-tint btn--xs" onClick={() => onInspectQuarantine(q.id, true)}>
+                                <button
+                                  type="button"
+                                  className="btn btn-tint btn--xs"
+                                  disabled={!canApprove}
+                                  title={canApprove ? 'Approve restock' : 'View only — approval permission disabled'}
+                                  onClick={() => onInspectQuarantine(q.id, true)}
+                                >
                                   Approve &amp; Credit
                                 </button>
-                                <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onInspectQuarantine(q.id, false)}>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger-tint btn--xs"
+                                  disabled={!canApprove}
+                                  title={canApprove ? 'Reject and scrap' : 'View only — approval permission disabled'}
+                                  onClick={() => onInspectQuarantine(q.id, false)}
+                                >
                                   Reject
                                 </button>
                               </div>
@@ -399,7 +440,7 @@ export default function InventoryPage({
                     const balStr = med ? toStrips(l.balance_base, med) : l.balance_base;
                     return (
                       <tr key={l.id}>
-                        <td data-label="Date" className="secondary">{l.date}</td>
+                        <td data-label="Date" className="secondary date-nowrap">{fmtDate(l.date)}</td>
                         <td data-label="Ref Doc" className="mono cell-title">{l.ref_doc}</td>
                         <td data-label="Medicine">
                           <div className="cell-title">{l.medicine_name}</div>
@@ -515,12 +556,14 @@ export default function InventoryPage({
                   >
                     Print
                   </button>
-                  {canEditInv && (
+                  {!isSuper && (
                     <>
                       {onOpenAddStock && (
                         <button
                           type="button"
                           className="btn btn-tint btn--xs"
+                          disabled={!canEditInv}
+                          title={canEditInv ? 'Add stock batch' : 'View only — permission disabled by Super Admin'}
                           onClick={() => {
                             setInspectMed(null);
                             onOpenAddStock(med);
@@ -532,6 +575,8 @@ export default function InventoryPage({
                       <button
                         type="button"
                         className="btn btn-glass btn--xs"
+                        disabled={!canEditInv}
+                        title={canEditInv ? 'Edit medicine master' : 'View only — permission disabled by Super Admin'}
                         onClick={() => {
                           setInspectMed(null);
                           onOpenEditMedicine(med);
@@ -603,7 +648,7 @@ export default function InventoryPage({
                             return (
                               <tr key={b.id}>
                                 <td data-label="Batch" className="mono cell-title">{b.batch_no}</td>
-                                <td data-label="Expiry">{b.expiry_date} <span className={`badge ${st.badge}`}>{st.label}</span></td>
+                                <td data-label="Expiry" className="date-nowrap">{fmtDate(b.expiry_date)} <span className={`badge ${st.badge}`}>{st.label}</span></td>
                                 <td data-label="Stock" className="num">{formatStripQty(tot, med)}</td>
                                 <td data-label="Total Strips" className="num cell-title">{toStrips(tot, med)} Str</td>
                               </tr>
@@ -636,7 +681,7 @@ export default function InventoryPage({
                               <tr key={i}>
                                 <td data-label="Supplier">
                                   <div className="cell-title">{r.supplier}</div>
-                                  <div className="cell-sub mono">{r.date} · {r.id}</div>
+                                  <div className="cell-sub mono date-nowrap">{fmtDate(r.date)} · {r.id}</div>
                                 </td>
                                 <td data-label="Batch" className="mono">{r.batch_no}</td>
                                 <td data-label="Strips" className="num">{r.rec}{r.free > 0 ? `+${r.free}` : ''} Str</td>
@@ -669,7 +714,7 @@ export default function InventoryPage({
                               <tr key={i}>
                                 <td data-label="Customer">
                                   <div className="cell-title">{r.customer}</div>
-                                  <div className="cell-sub mono">{r.date} · {r.id}</div>
+                                  <div className="cell-sub mono date-nowrap">{fmtDate(r.date)} · {r.id}</div>
                                 </td>
                                 <td data-label="Batch" className="mono">{r.batch_no}</td>
                                 <td data-label="Qty" className="num">{toStrips(r.base_qty, med)} Str</td>
@@ -703,7 +748,7 @@ export default function InventoryPage({
                         ) : (
                           recentLedger.map(l => (
                             <tr key={l.id}>
-                              <td data-label="Date" className="secondary">{l.date}</td>
+                              <td data-label="Date" className="secondary date-nowrap">{fmtDate(l.date)}</td>
                               <td data-label="Ref Doc" className="mono cell-title">{l.ref_doc}</td>
                               <td data-label="Batch" className="mono">{l.batch_no}</td>
                               <td data-label="In" className="num text-ok">{l.qty_in_base > 0 ? `+${l.qty_in_base}` : '—'}</td>
@@ -724,7 +769,7 @@ export default function InventoryPage({
                   shopId={activeShop.shop_id}
                   title="Medicine Stock & Movement Report"
                   docNo={med.rack_id}
-                  date={today}
+                  date={fmtDate(today)}
                   extraLines={[`HSN: ${med.hsn} · GST: ${med.gst_rate}%`]}
                 />
 
@@ -780,7 +825,7 @@ export default function InventoryPage({
                         return (
                           <tr key={b.id}>
                             <td className="mono">{b.batch_no}</td>
-                            <td>{b.expiry_date}</td>
+                            <td className="date-nowrap">{fmtDate(b.expiry_date)}</td>
                             <td className="num">{formatStripQty(tot, med)}</td>
                             <td className="num" style={{ fontWeight: 700 }}>{toStrips(tot, med)} Str</td>
                           </tr>
@@ -806,7 +851,7 @@ export default function InventoryPage({
                       <tbody>
                         {purchaseHistory.map((r, i) => (
                           <tr key={i}>
-                            <td className="mono">{r.date} · {r.id}</td>
+                            <td className="mono date-nowrap">{fmtDate(r.date)} · {r.id}</td>
                             <td>{r.supplier}</td>
                             <td className="mono">{r.batch_no}</td>
                             <td className="num">{r.rec}{r.free > 0 ? `+${r.free}F` : ''} Str</td>
@@ -834,7 +879,7 @@ export default function InventoryPage({
                       <tbody>
                         {salesHistory.map((r, i) => (
                           <tr key={i}>
-                            <td className="mono">{r.date} · {r.id}</td>
+                            <td className="mono date-nowrap">{fmtDate(r.date)} · {r.id}</td>
                             <td>{r.customer}</td>
                             <td className="mono">{r.batch_no}</td>
                             <td className="num">{r.base_qty} ({(r.base_qty / med.tabs_per_strip).toFixed(1)} Str)</td>
@@ -847,7 +892,7 @@ export default function InventoryPage({
                 )}
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 18, fontSize: 11, color: '#475569' }}>
-                  <div>Generated on {today}</div>
+                  <div className="date-nowrap">Generated on {fmtDate(today)}</div>
                   <div style={{ fontWeight: 600, color: '#0F172A' }}>For {activeShop.name} — Authorized Signatory</div>
                 </div>
               </div>
@@ -895,7 +940,7 @@ export default function InventoryPage({
                     <td>{idx + 1}</td>
                     <td style={{ fontWeight: 600 }}>{med.name} ({med.rack_id})</td>
                     <td className="mono">{b.batch_no}</td>
-                    <td>{b.expiry_date}</td>
+                    <td className="date-nowrap">{fmtDate(b.expiry_date)}</td>
                     <td className="num">{formatStripQty(totalBase, med)}</td>
                     <td className="num">{toStrips(totalBase, med)} Str</td>
                     <td className="num">{fmtINR(round2((b.pts_per_base || 0) * Math.max(1, Number(med.tabs_per_strip) || 1)))}</td>
@@ -986,7 +1031,7 @@ export default function InventoryPage({
                 const balStr = med ? toStrips(l.balance_base, med) : l.balance_base;
                 return (
                   <tr key={l.id}>
-                    <td>{l.date}</td>
+                    <td className="date-nowrap">{fmtDate(l.date)}</td>
                     <td className="mono">{l.ref_doc}</td>
                     <td>{l.medicine_name} ({l.batch_no})</td>
                     <td className="num">{l.qty_in_base > 0 ? `+${inStr} Str` : '—'}</td>

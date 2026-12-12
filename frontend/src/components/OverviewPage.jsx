@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { getTodayStr, daysUntil, fmtINR, getBatchTotalBase, getExpiryStatus, isDLExpired, round2, toStrips } from '../utils/pharmaMath';
+import { getTodayStr, daysUntil, fmtDate, fmtINR, getBatchTotalBase, getExpiryStatus, isDLExpired, round2, toStrips } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
 
 export default function OverviewPage({
@@ -118,7 +118,7 @@ export default function OverviewPage({
         <div className="kpi-card">
           <div className="kpi-label">Today's Sales</div>
           <div className="kpi-val text-accent">{fmtINR(todaySalesVal)}</div>
-          <div className="kpi-sub">{todaySales.length} bill{todaySales.length === 1 ? '' : 's'} today ({today})</div>
+          <div className="kpi-sub date-nowrap">{todaySales.length} bill{todaySales.length === 1 ? '' : 's'} today ({fmtDate(today)})</div>
         </div>
 
         <div className="kpi-card">
@@ -203,7 +203,7 @@ export default function OverviewPage({
                         <tr key={inv.id}>
                           <td data-label="Bill #">
                             <div className="mono cell-title">{inv.id}</div>
-                            <div className="cell-sub">{inv.date}</div>
+                            <div className="cell-sub date-nowrap">{fmtDate(inv.date)}</div>
                           </td>
                           <td data-label="Customer">
                             <div className="cell-title">{inv.party_name}</div>
@@ -248,7 +248,7 @@ export default function OverviewPage({
                         <tr key={p.id}>
                           <td data-label="Pur #">
                             <div className="mono cell-title">{p.id}</div>
-                            <div className="cell-sub mono">{p.date}</div>
+                            <div className="cell-sub mono date-nowrap">{fmtDate(p.date)}</div>
                           </td>
                           <td data-label="Supplier">
                             <div className="cell-title">{p.supplier_name}</div>
@@ -294,7 +294,7 @@ export default function OverviewPage({
                       <tr key={batch.id}>
                         <td data-label="Medicine">
                           <div className="cell-title">{med.name}</div>
-                          <div className="cell-sub mono">{med.rack_id} · Exp {batch.expiry_date}</div>
+                          <div className="cell-sub mono date-nowrap">{med.rack_id} · Exp {fmtDate(batch.expiry_date)}</div>
                         </td>
                         <td data-label="Batch" className="mono">{batch.batch_no}</td>
                         <td data-label="Stock" className="num">{strips} Str</td>

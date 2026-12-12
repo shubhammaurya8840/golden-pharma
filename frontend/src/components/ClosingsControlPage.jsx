@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { getTodayStr, fmtINR, round2, toStrips } from '../utils/pharmaMath';
+import { fmtDate, fmtStamp, getTodayStr, fmtINR, round2, toStrips } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
 import PaginationBar, { usePagination } from './PaginationBar';
 
@@ -16,20 +16,21 @@ export default function ClosingsControlPage({
 }) {
   const isSuper = user.role === 'SUPERADMIN';
   const canApprove = !isSuper && hasPerm(user, 'approve_requests');
+  const canSeeApprovalsTab = !isSuper && (user.role === 'ADMIN' || canApprove);
   const canSubmitEod = !isSuper && hasPerm(user, 'submit_eod');
   const today = getTodayStr();
 
   const [subTab, setSubTab] = useState(
-    initialSubTab === 'approvals' && canApprove ? 'approvals' : 'closing'
+    initialSubTab === 'approvals' && canSeeApprovalsTab ? 'approvals' : 'closing'
   ); // 'closing' | 'approvals'
 
   React.useEffect(() => {
-    if (initialSubTab === 'approvals' && canApprove) {
+    if (initialSubTab === 'approvals' && canSeeApprovalsTab) {
       setSubTab('approvals');
-    } else if (!canApprove && subTab === 'approvals') {
+    } else if (!canSeeApprovalsTab && subTab === 'approvals') {
       setSubTab('closing');
     }
-  }, [initialSubTab, canApprove]);
+  }, [initialSubTab, canSeeApprovalsTab]);
 
   const shopClosings = db.day_closings.filter(c => c.shop_id === activeShop.shop_id);
   const pendingPriorClosing = shopClosings.find(
@@ -45,11 +46,27 @@ export default function ClosingsControlPage({
   const todayPaidAtBilling = round2(todaySales.reduce((s, i) => s + Number(i.paid || 0), 0));
   const todayCreditSales = round2(Math.max(0, todayBilledTotal - todayPaidAtBilling));
 
+  // Once EOD for today is reconciled/approved, clear previously settled Cash/UPI from active drawer counters
+  const isTodayReconciled = todayClosing?.status === 'RECONCILED' && !pendingPriorClosing;
+  const cutoffTime = isTodayReconciled && todayClosing?.updated_at
+    ? new Date(todayClosing.updated_at).getTime()
+    : 0;
+
   const todayCashSys = db.party_ledger
-    .filter(l => l.shop_id === activeShop.shop_id && l.date === today && l.mode === 'Cash')
+    .filter(l => (
+      l.shop_id === activeShop.shop_id &&
+      l.date === today &&
+      l.mode === 'Cash' &&
+      (!cutoffTime || (l.created_at && new Date(l.created_at).getTime() > cutoffTime))
+    ))
     .reduce((s, l) => s + l.credit - l.debit, 0);
   const todayUpiSys = db.party_ledger
-    .filter(l => l.shop_id === activeShop.shop_id && l.date === today && l.mode === 'UPI')
+    .filter(l => (
+      l.shop_id === activeShop.shop_id &&
+      l.date === today &&
+      l.mode === 'UPI' &&
+      (!cutoffTime || (l.created_at && new Date(l.created_at).getTime() > cutoffTime))
+    ))
     .reduce((s, l) => s + l.credit - l.debit, 0);
 
   const expectedCash = pendingPriorClosing ? pendingPriorClosing.expected_cash : Math.max(0, round2(todayCashSys));
@@ -67,8 +84,7 @@ export default function ClosingsControlPage({
   const hasNewCollectionsSinceApproval =
     targetClosing?.status === 'RECONCILED' &&
     !pendingPriorClosing &&
-    (Math.abs(expectedCash - Number(targetClosing.expected_cash || 0)) >= 0.01 ||
-      Math.abs(expectedUpi - Number(targetClosing.expected_upi || 0)) >= 0.01);
+    (expectedCash >= 0.01 || expectedUpi >= 0.01);
 
   const isTodayPending = targetClosing?.status === 'PENDING';
   const isTodayMismatched = targetClosing?.status === 'MISMATCHED';
@@ -131,7 +147,7 @@ export default function ClosingsControlPage({
         <button type="button" className={`seg-btn ${subTab === 'closing' ? 'active' : ''}`} onClick={() => setSubTab('closing')}>
           Day-End Tally
         </button>
-        {canApprove && (
+        {canSeeApprovalsTab && (
           <button type="button" className={`seg-btn ${subTab === 'approvals' ? 'active' : ''}`} onClick={() => setSubTab('approvals')}>
             Approvals ({totalPendingApprovals})
           </button>
@@ -145,8 +161,8 @@ export default function ClosingsControlPage({
               <div>
                 <h2 className="panel-title">
                   {pendingPriorClosing
-                    ? `Pending Prior Day Closing (${pendingPriorClosing.business_date})`
-                    : `Today's Day-End Cash & UPI Tally (${today})`}
+                    ? `Pending Prior Day Closing (${fmtDate(pendingPriorClosing.business_date)})`
+                    : `Today's Day-End Cash & UPI Tally (${fmtDate(today)})`}
                 </h2>
                 <p className="cell-sub">
                   Includes Cash/UPI collected on today&apos;s sales bills and customer Khata receipts.
@@ -189,24 +205,20 @@ export default function ClosingsControlPage({
             {isSuper ? null : isTodayDone ? (
               <div className="notice notice--ok">
                 <div>
-                  <strong>Approved by Admin:</strong> Cash ({fmtINR(targetClosing.actual_cash)}) and UPI ({fmtINR(targetClosing.actual_upi)}) for <span className="mono">{targetClosing.business_date}</span> are approved and locked against duplicate requests.
+                  <strong>Approved by Admin:</strong> Cash ({fmtINR(targetClosing.actual_cash)}) and UPI ({fmtINR(targetClosing.actual_upi)}) for <span className="mono date-nowrap">{fmtDate(targetClosing.business_date)}</span> are approved and cleared from active counter totals.
                 </div>
               </div>
             ) : isTodayPending ? (
               <div className="notice notice--warn">
                 <div>
-                  <strong>Waiting for Admin Approval:</strong> Tally for <span className="mono">{targetClosing.business_date}</span> (Cash {fmtINR(targetClosing.actual_cash)}, UPI {fmtINR(targetClosing.actual_upi)}) has been submitted and is pending Admin review.
+                  <strong>Waiting for Admin Approval:</strong> Tally for <span className="mono date-nowrap">{fmtDate(targetClosing.business_date)}</span> (Cash {fmtINR(targetClosing.actual_cash)}, UPI {fmtINR(targetClosing.actual_upi)}) has been submitted and is pending Admin review.
                 </div>
               </div>
             ) : isTodayMismatched ? (
               <div className="notice notice--danger">
                 <div>
-                  <strong>Mismatch Lock Active:</strong> Day-End Tally for <span className="mono">{targetClosing.business_date}</span> has a variance and is awaiting Admin review.
+                  <strong>Mismatch Lock Active:</strong> Day-End Tally for <span className="mono date-nowrap">{fmtDate(targetClosing.business_date)}</span> has a variance and is awaiting Admin review.
                 </div>
-              </div>
-            ) : !canSubmitEod ? (
-              <div className="notice notice--warn">
-                <div>Day-End submission access is disabled for your account.</div>
               </div>
             ) : (
               <form onSubmit={handleClosingSubmit} className="stack-md">
@@ -227,21 +239,26 @@ export default function ClosingsControlPage({
                 <div className="grid-2">
                   <div>
                     <label className="label">Actual Physical Cash (₹)</label>
-                    <input type="number" step="0.01" className="input num" value={actualCash} onChange={e => setActualCash(e.target.value)} required />
+                    <input type="number" step="0.01" className="input num" value={actualCash} disabled={!canSubmitEod} onChange={e => setActualCash(e.target.value)} required />
                   </div>
                   <div>
                     <label className="label">Actual UPI Settled (₹)</label>
-                    <input type="number" step="0.01" className="input num" value={actualUpi} onChange={e => setActualUpi(e.target.value)} required />
+                    <input type="number" step="0.01" className="input num" value={actualUpi} disabled={!canSubmitEod} onChange={e => setActualUpi(e.target.value)} required />
                   </div>
                 </div>
 
                 <div className="grid-2" style={{ alignItems: 'end' }}>
                   <div>
                     <label className="label">Closing Remarks</label>
-                    <input type="text" className="input" placeholder="Optional tally note" value={note} onChange={e => setNote(e.target.value)} />
+                    <input type="text" className="input" placeholder="Optional tally note" value={note} disabled={!canSubmitEod} onChange={e => setNote(e.target.value)} />
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                    <button type="submit" className="btn btn-primary">
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={!canSubmitEod}
+                      title={canSubmitEod ? 'Submit Day-End Tally' : 'View only — EOD submission disabled by Super Admin'}
+                    >
                       Submit Day-End Tally
                     </button>
                   </div>
@@ -263,16 +280,16 @@ export default function ClosingsControlPage({
                     <th className="num">Actual (Cash + UPI)</th>
                     <th>Status</th>
                     <th>Note</th>
-                    {canApprove && <th className="num">Admin Action</th>}
+                    {canSeeApprovalsTab && <th className="num">Admin Action</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {closingsPg.pageItems.length === 0 ? (
-                    <tr><td colSpan={canApprove ? 6 : 5} className="empty-cell">No closing records yet.</td></tr>
+                    <tr><td colSpan={canSeeApprovalsTab ? 6 : 5} className="empty-cell">No closing records yet.</td></tr>
                   ) : (
                     closingsPg.pageItems.map(dc => (
                       <tr key={dc.id}>
-                        <td data-label="Date" className="mono cell-title">{dc.business_date}</td>
+                        <td data-label="Date" className="mono cell-title date-nowrap">{fmtDate(dc.business_date)}</td>
                         <td data-label="Expected" className="num">{fmtINR(dc.expected_cash + dc.expected_upi)}</td>
                         <td data-label="Actual" className="num">
                           {dc.actual_cash === null ? '—' : fmtINR(dc.actual_cash + dc.actual_upi)}
@@ -283,14 +300,26 @@ export default function ClosingsControlPage({
                           </span>
                         </td>
                         <td data-label="Note" className="secondary">{dc.note || '—'}</td>
-                        {canApprove && (
+                        {canSeeApprovalsTab && (
                           <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
                             {(dc.status === 'PENDING' || dc.status === 'MISMATCHED') ? (
                               <div style={{ display: 'inline-flex', gap: 6 }}>
-                                <button type="button" className="btn btn-tint btn--xs" onClick={() => onResolveClosingMismatch(dc.id, 'APPROVE')}>
+                                <button
+                                  type="button"
+                                  className="btn btn-tint btn--xs"
+                                  disabled={!canApprove}
+                                  title={canApprove ? 'Approve closing' : 'View only — approval disabled by Super Admin'}
+                                  onClick={() => onResolveClosingMismatch(dc.id, 'APPROVE')}
+                                >
                                   Approve
                                 </button>
-                                <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onResolveClosingMismatch(dc.id, 'REJECT')}>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger-tint btn--xs"
+                                  disabled={!canApprove}
+                                  title={canApprove ? 'Send back for re-entry' : 'View only — approval disabled by Super Admin'}
+                                  onClick={() => onResolveClosingMismatch(dc.id, 'REJECT')}
+                                >
                                   Send Back
                                 </button>
                               </div>
@@ -318,7 +347,7 @@ export default function ClosingsControlPage({
         </div>
       )}
 
-      {subTab === 'approvals' && canApprove && (
+      {subTab === 'approvals' && canSeeApprovalsTab && (
         <div className="stack-lg">
           {reviewClosings.length > 0 && (
             <div className="glass-panel">
@@ -341,7 +370,7 @@ export default function ClosingsControlPage({
                   <tbody>
                     {reviewClosings.map(c => (
                       <tr key={c.id}>
-                        <td data-label="Date" className="mono cell-title">{c.business_date}<div className="cell-sub">{c.id}</div></td>
+                        <td data-label="Date" className="mono cell-title date-nowrap">{fmtDate(c.business_date)}<div className="cell-sub">{c.id}</div></td>
                         <td data-label="Expected" className="num mono">
                           {fmtMoney(c.expected_cash)} / {fmtMoney(c.expected_upi)}
                         </td>
@@ -356,10 +385,22 @@ export default function ClosingsControlPage({
                         <td data-label="Note" className="secondary">{c.note || '—'}</td>
                         <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
                           <div style={{ display: 'inline-flex', gap: 6 }}>
-                            <button type="button" className="btn btn-tint btn--xs" onClick={() => onResolveClosingMismatch(c.id, 'APPROVE')}>
+                            <button
+                              type="button"
+                              className="btn btn-tint btn--xs"
+                              disabled={!canApprove}
+                              title={canApprove ? 'Approve closing' : 'View only — approval disabled by Super Admin'}
+                              onClick={() => onResolveClosingMismatch(c.id, 'APPROVE')}
+                            >
                               Approve
                             </button>
-                            <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onResolveClosingMismatch(c.id, 'REJECT')}>
+                            <button
+                              type="button"
+                              className="btn btn-danger-tint btn--xs"
+                              disabled={!canApprove}
+                              title={canApprove ? 'Send back for re-entry' : 'View only — approval disabled by Super Admin'}
+                              onClick={() => onResolveClosingMismatch(c.id, 'REJECT')}
+                            >
                               Send Back
                             </button>
                           </div>
@@ -394,7 +435,7 @@ export default function ClosingsControlPage({
                   ) : (
                     cancelPg.pageItems.map(req => (
                       <tr key={req.id}>
-                        <td data-label="Req #" className="mono cell-title">{req.id}<div className="cell-sub">{req.created_at}</div></td>
+                        <td data-label="Req #" className="mono cell-title">{req.id}<div className="cell-sub date-nowrap">{fmtStamp(req.created_at)}</div></td>
                         <td data-label="Document" className="mono cell-title">
                           {req.doc_type} ·{' '}
                           <button type="button" className="btn-link mono" onClick={() => openRelatedDoc(req.doc_type, req.doc_id)}>
@@ -411,10 +452,22 @@ export default function ClosingsControlPage({
                         <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
                           {req.status === 'PENDING' ? (
                             <div style={{ display: 'inline-flex', gap: 6 }}>
-                              <button type="button" className="btn btn-tint btn--xs" onClick={() => onReviewCancelRequest(req.id, true)}>
+                              <button
+                                type="button"
+                                className="btn btn-tint btn--xs"
+                                disabled={!canApprove}
+                                title={canApprove ? 'Approve cancellation' : 'View only — approval disabled by Super Admin'}
+                                onClick={() => onReviewCancelRequest(req.id, true)}
+                              >
                                 Approve
                               </button>
-                              <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onReviewCancelRequest(req.id, false)}>
+                              <button
+                                type="button"
+                                className="btn btn-danger-tint btn--xs"
+                                disabled={!canApprove}
+                                title={canApprove ? 'Reject cancellation' : 'View only — approval disabled by Super Admin'}
+                                onClick={() => onReviewCancelRequest(req.id, false)}
+                              >
                                 Reject
                               </button>
                             </div>
@@ -488,10 +541,22 @@ export default function ClosingsControlPage({
                         <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
                           {q.status === 'QUARANTINE' ? (
                             <div style={{ display: 'inline-flex', gap: 6 }}>
-                              <button type="button" className="btn btn-tint btn--xs" onClick={() => onInspectQuarantine && onInspectQuarantine(q.id, true)}>
+                              <button
+                                type="button"
+                                className="btn btn-tint btn--xs"
+                                disabled={!canApprove}
+                                title={canApprove ? 'Approve restock and credit' : 'View only — approval disabled by Super Admin'}
+                                onClick={() => onInspectQuarantine && onInspectQuarantine(q.id, true)}
+                              >
                                 Approve &amp; Credit
                               </button>
-                              <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onInspectQuarantine && onInspectQuarantine(q.id, false)}>
+                              <button
+                                type="button"
+                                className="btn btn-danger-tint btn--xs"
+                                disabled={!canApprove}
+                                title={canApprove ? 'Reject and scrap' : 'View only — approval disabled by Super Admin'}
+                                onClick={() => onInspectQuarantine && onInspectQuarantine(q.id, false)}
+                              >
                                 Scrap
                               </button>
                             </div>

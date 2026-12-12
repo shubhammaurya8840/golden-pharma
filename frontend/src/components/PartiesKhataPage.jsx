@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { getTodayStr, daysUntil, fmtINR, formatStripQty, isDLExpired, round2, toStrips } from '../utils/pharmaMath';
+import { fmtDate, getTodayStr, daysUntil, fmtINR, formatStripQty, isDLExpired, round2, toStrips } from '../utils/pharmaMath';
 import { printElementNode } from '../utils/printDoc';
 import { hasPerm } from '../utils/permissions';
 import PrintHeader from './PrintHeader';
@@ -179,12 +179,13 @@ export default function PartiesKhataPage({
   }
 
   async function copyReminder(inv) {
+    if (!canSendReminder) return onToast('View only — reminder permission disabled.', 'err');
     if (inv.reminder_sent_at) {
-      return onToast(`Reminder already sent on ${inv.reminder_sent_at}.`, 'info');
+      return onToast(`Reminder already sent on ${fmtDate(inv.reminder_sent_at)}.`, 'info');
     }
     const due = round2(inv.total - (inv.paid || 0));
     const daysLate = Math.abs(daysUntil(inv.due_date));
-    const msg = `Golden Pharma Payment Reminder: Invoice ${inv.id} dated ${inv.date} for ${fmtINR(due)} is overdue by ${daysLate} days (15-day credit term). Please remit payment at the earliest.`;
+    const msg = `Golden Pharma Payment Reminder: Invoice ${inv.id} dated ${fmtDate(inv.date)} for ${fmtINR(due)} is overdue by ${daysLate} days (15-day credit term). Please remit payment at the earliest.`;
     navigator.clipboard?.writeText(msg).catch(() => {});
     await onSendOverdueReminder(inv.id);
   }
@@ -225,8 +226,14 @@ export default function PartiesKhataPage({
             value={search}
             onChange={e => { setSearch(e.target.value); partiesPg.setPage(1); }}
           />
-          {canManageParties && (
-            <button type="button" className="btn btn-primary btn--sm" onClick={onOpenAddParty}>
+          {!isSuper && (
+            <button
+              type="button"
+              className="btn btn-primary btn--sm"
+              disabled={!canManageParties}
+              title={canManageParties ? 'Add new party' : 'View only — permission disabled by Super Admin'}
+              onClick={onOpenAddParty}
+            >
               + Add Party
             </button>
           )}
@@ -283,19 +290,41 @@ export default function PartiesKhataPage({
                       </td>
                       <td data-label="Actions" className="num" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
                         <div style={{ display: 'inline-flex', gap: 6 }}>
-                          {canSendReminder && partyOverdue && (
+                          {!isSuper && partyOverdue && (
                             partyOverdue.reminder_sent_at ? (
-                              <span className="badge badge--ok">Reminded ({partyOverdue.reminder_sent_at})</span>
+                              <span className="badge badge--ok date-nowrap">Reminded ({fmtDate(partyOverdue.reminder_sent_at)})</span>
                             ) : (
-                              <button type="button" className="btn btn-tint btn--xs" onClick={() => copyReminder(partyOverdue)}>
+                              <button
+                                type="button"
+                                className="btn btn-tint btn--xs"
+                                disabled={!canSendReminder}
+                                title={canSendReminder ? 'Send overdue payment reminder' : 'View only — reminder permission disabled'}
+                                onClick={() => copyReminder(partyOverdue)}
+                              >
                                 Send Reminder
                               </button>
                             )
                           )}
-                          {canManageParties && (
+                          {!isSuper && (
                             <>
-                              <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenPayment(p.id)}>+ Pay</button>
-                              <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenEditParty(p)}>Edit</button>
+                              <button
+                                type="button"
+                                className="btn btn-glass btn--xs"
+                                disabled={!canManageParties}
+                                title={canManageParties ? 'Record payment' : 'View only — permission disabled by Super Admin'}
+                                onClick={() => onOpenPayment(p.id)}
+                              >
+                                + Pay
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-glass btn--xs"
+                                disabled={!canManageParties}
+                                title={canManageParties ? 'Edit party' : 'View only — permission disabled by Super Admin'}
+                                onClick={() => onOpenEditParty(p)}
+                              >
+                                Edit
+                              </button>
                             </>
                           )}
                         </div>
@@ -331,8 +360,14 @@ export default function PartiesKhataPage({
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                {canManageParties && (
-                  <button type="button" className="btn btn-tint btn--sm" onClick={() => onOpenPayment(drawerParty.id)}>
+                {!isSuper && (
+                  <button
+                    type="button"
+                    className="btn btn-tint btn--sm"
+                    disabled={!canManageParties}
+                    title={canManageParties ? 'Record payment' : 'View only — permission disabled by Super Admin'}
+                    onClick={() => onOpenPayment(drawerParty.id)}
+                  >
                     + Payment
                   </button>
                 )}
@@ -447,7 +482,7 @@ export default function PartiesKhataPage({
                               {doc.id}
                               {doc.supplier_inv_no && <div className="cell-sub">Sup: {doc.supplier_inv_no}</div>}
                             </td>
-                            <td data-label="Date" className="secondary">{doc.date}</td>
+                            <td data-label="Date" className="secondary date-nowrap">{fmtDate(doc.date)}</td>
                             <td data-label="Medicines">
                               {doc.items.map((it, i) => (
                                 <div key={i} style={{ fontSize: 12 }}>
@@ -498,7 +533,7 @@ export default function PartiesKhataPage({
                         ) : (
                           drawerPayPg.pageItems.map(p => (
                             <tr key={p.id}>
-                              <td data-label="Date" className="secondary">{p.date}</td>
+                              <td data-label="Date" className="secondary date-nowrap">{fmtDate(p.date)}</td>
                               <td data-label="Ref" className="mono cell-title">{p.ref_doc}</td>
                               <td data-label="Particulars">
                                 {p.type}
@@ -556,7 +591,7 @@ export default function PartiesKhataPage({
 
                           return (
                             <tr key={entry.id}>
-                              <td data-label="Date" className="secondary">{entry.date}</td>
+                              <td data-label="Date" className="secondary date-nowrap">{fmtDate(entry.date)}</td>
                               <td data-label="Ref" className="mono">
                                 {linkedDoc ? (
                                   <button type="button" className="btn-link mono" onClick={() => onOpenDoc(linkedDoc)}>
@@ -707,7 +742,7 @@ export default function PartiesKhataPage({
                       drawerStats.docs.map(doc => (
                         <tr key={doc.id}>
                           <td className="mono" style={{ fontWeight: 600 }}>{doc.id}</td>
-                          <td>{doc.date}</td>
+                          <td className="date-nowrap">{fmtDate(doc.date)}</td>
                           <td>
                             {doc.items.map((it, i) => (
                               <div key={i}>
@@ -749,7 +784,7 @@ export default function PartiesKhataPage({
                       ) : (
                         pays.map(p => (
                           <tr key={p.id}>
-                            <td>{p.date}</td>
+                            <td className="date-nowrap">{fmtDate(p.date)}</td>
                             <td className="mono">{p.ref_doc}</td>
                             <td>{p.type}</td>
                             <td>{p.note || '—'}</td>
@@ -791,7 +826,7 @@ export default function PartiesKhataPage({
                           : round2(run + entry.credit - entry.debit);
                         return (
                           <tr key={entry.id}>
-                            <td>{entry.date}</td>
+                            <td className="date-nowrap">{fmtDate(entry.date)}</td>
                             <td className="mono">{entry.ref_doc}</td>
                             <td>{entry.type}{entry.note ? ` — ${entry.note}` : ''}</td>
                             <td className="num">{entry.debit ? fmtINR(entry.debit) : '—'}</td>

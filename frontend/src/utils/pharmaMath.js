@@ -35,6 +35,22 @@ export function fmtINR(n) {
   return `${sign}₹${Math.abs(num).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+export function fmtDate(val) {
+  if (!val) return '—';
+  const s = String(val).trim();
+  const iso = s.slice(0, 10);
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : s;
+}
+
+export function fmtStamp(val) {
+  if (!val) return '—';
+  const s = String(val).trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/);
+  if (m) return `${m[3]}/${m[2]}/${m[1]} ${m[4]}`;
+  return fmtDate(s);
+}
+
 export function getExpiryStatus(expDate) {
   const d = daysUntil(expDate);
   if (d < 0) return { code: 'EXPIRED', label: 'Expired', badge: 'badge--danger', days: d };

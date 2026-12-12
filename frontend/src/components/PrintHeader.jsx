@@ -1,6 +1,6 @@
 import React from 'react';
 import { SHOPS } from '../data/seedData';
-import { getTodayStr } from '../utils/pharmaMath';
+import { fmtDate, getTodayStr } from '../utils/pharmaMath';
 
 export default function PrintHeader({
   shopId,
@@ -37,7 +37,7 @@ export default function PrintHeader({
             {docNo}
           </div>
         )}
-        <div style={{ fontSize: 11.5, color: '#475569', marginTop: 2 }}>Date: {date}</div>
+        <div className="date-nowrap" style={{ fontSize: 11.5, color: '#475569', marginTop: 2 }}>Date: {fmtDate(date)}</div>
         {extraLines.filter(Boolean).map((line, i) => (
           <div key={i} className="mono" style={{ fontSize: 11, color: '#475569' }}>
             {line}

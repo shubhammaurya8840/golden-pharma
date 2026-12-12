@@ -87,8 +87,8 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
     const user = req.user;
     const isSuper = user.role === 'SUPERADMIN';
     const isAdminOrSuper = user.role === 'ADMIN' || isSuper;
-    const canSeePurchases = isSuper || hasPerm(user, 'create_purchase') || hasPerm(user, 'view_purchase_cost');
-    const canSeeParties = isSuper || hasPerm(user, 'manage_parties');
+    const canSeePurchases = isSuper || isAdminOrSuper || hasPerm(user, 'create_purchase') || hasPerm(user, 'view_purchase_cost');
+    const canSeeParties = isSuper || isAdminOrSuper || hasPerm(user, 'manage_parties');
     const channel = user.panel_scope === 'RETAIL' ? 'RETAIL' : 'WHOLESALE';
 
     const [
@@ -1301,13 +1301,22 @@ erpRouter.post('/day-closings', requireAuth, requirePermission('submit_eod'), as
         );
       }
 
-      const ledgerRes = await client.query(
-        `SELECT mode, COALESCE(SUM(credit - debit), 0)::numeric AS net
-         FROM party_ledger
-         WHERE shop_id = $1 AND date = $2 AND mode IN ('Cash', 'UPI')
-         GROUP BY mode`,
-        [shopId, targetDate]
-      );
+      const isReconciled = Boolean(existing && existing.status === 'RECONCILED');
+      const ledgerRes = isReconciled
+        ? await client.query(
+            `SELECT mode, COALESCE(SUM(credit - debit), 0)::numeric AS net
+             FROM party_ledger
+             WHERE shop_id = $1 AND date = $2 AND mode IN ('Cash', 'UPI') AND created_at > $3
+             GROUP BY mode`,
+            [shopId, targetDate, existing.updated_at]
+          )
+        : await client.query(
+            `SELECT mode, COALESCE(SUM(credit - debit), 0)::numeric AS net
+             FROM party_ledger
+             WHERE shop_id = $1 AND date = $2 AND mode IN ('Cash', 'UPI')
+             GROUP BY mode`,
+            [shopId, targetDate]
+          );
       let sysCash = 0;
       let sysUpi = 0;
       for (const r of ledgerRes.rows) {
@@ -1315,15 +1324,10 @@ erpRouter.post('/day-closings', requireAuth, requirePermission('submit_eod'), as
         if (r.mode === 'UPI') sysUpi = Math.max(0, round2(Number(r.net)));
       }
 
-      // Block duplicate re-entry after Admin approval unless new collections occurred after that approval
-      if (
-        existing &&
-        existing.status === 'RECONCILED' &&
-        Math.abs(sysCash - Number(existing.expected_cash)) < 0.01 &&
-        Math.abs(sysUpi - Number(existing.expected_upi)) < 0.01
-      ) {
+      // Block duplicate re-entry after Admin approval unless new unclosed Cash/UPI collections arrived
+      if (isReconciled && sysCash === 0 && sysUpi === 0) {
         throw Object.assign(
-          new Error(`Day-End Tally for ${targetDate} is already approved by Admin. Duplicate submission is blocked.`),
+          new Error(`Day-End Tally for ${targetDate} is already approved by Admin and drawer balance is cleared.`),
           { status: 409 }
         );
       }
@@ -1738,10 +1742,10 @@ erpRouter.post('/notifications/read-all', requireAuth, async (req, res, next) =>
   }
 });
 
-// GET /api/v1/reports — Sales, Purchase & GST HSN Summary Reports
+// GET /api/v1/reports — Sales, Purchase & GST HSN Summary Reports (Read-Only allowed for Admin/SuperAdmin)
 erpRouter.get('/reports', requireAuth, async (req, res, next) => {
   try {
-    if (req.user.role !== 'SUPERADMIN' && !hasPerm(req.user, 'view_reports')) {
+    if (req.user.role !== 'SUPERADMIN' && req.user.role !== 'ADMIN' && !hasPerm(req.user, 'view_reports')) {
       return res.status(403).json({ error: 'Access denied: reports permission is disabled.' });
     }
     const from = String(req.query.from || '2000-01-01');

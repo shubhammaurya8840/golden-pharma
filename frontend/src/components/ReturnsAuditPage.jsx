@@ -1,14 +1,18 @@
 import React, { useMemo, useState } from 'react';
-import { fmtINR, round2, toBaseTablets, toStrips } from '../utils/pharmaMath';
+import { fmtDate, fmtINR, round2, toBaseTablets, toStrips } from '../utils/pharmaMath';
+import { hasPerm } from '../utils/permissions';
 import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function ReturnsAuditPage({
   db,
   activeShop,
+  user,
   onCreateSalesReturn,
   onCreateCancelRequest,
   onToast
 }) {
+  const isSuper = user?.role === 'SUPERADMIN';
+  const canEditReturns = !user || (!isSuper && hasPerm(user, 'edit_delete_sales'));
   const [subTab, setSubTab] = useState('returns'); // 'returns' | 'cancel'
 
   const postedInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id && i.status === 'POSTED');
@@ -86,6 +90,7 @@ export default function ReturnsAuditPage({
 
   function submitReturn(e) {
     e.preventDefault();
+    if (!canEditReturns) return onToast('View only — Sales Return permission is disabled by Super Admin.', 'err');
     if (!selectedInv || !retLine || !retMed) return;
     if (retBaseQty <= 0) return onToast('Enter valid return quantity.', 'err');
     if (retBaseQty > retLine.remainingBase) {
@@ -115,6 +120,7 @@ export default function ReturnsAuditPage({
 
   function submitCancelReq(e) {
     e.preventDefault();
+    if (!canEditReturns) return onToast('View only — Invoice Cancel permission is disabled by Super Admin.', 'err');
     if (!selectedCancelInv) return onToast('No eligible invoice without an active reversal request.', 'err');
     if (activeCancelMap.has(selectedCancelInv.id)) {
       return onToast(`Reversal request already exists for ${selectedCancelInv.id}. Duplicate blocked.`, 'err');
@@ -158,7 +164,7 @@ export default function ReturnsAuditPage({
                       onChange={e => { setRetInvId(e.target.value); setRetItemIdx(0); }}
                     >
                       {returnableInvoices.map(i => (
-                        <option key={i.id} value={i.id}>{i.id} — {i.party_name} ({i.date})</option>
+                        <option key={i.id} value={i.id}>{i.id} — {i.party_name} ({fmtDate(i.date)})</option>
                       ))}
                     </select>
                   </div>
@@ -204,7 +210,12 @@ export default function ReturnsAuditPage({
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <button type="submit" className="btn btn-primary">
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={!canEditReturns}
+                    title={canEditReturns ? 'Send return to quarantine' : 'View only — permission disabled by Super Admin'}
+                  >
                     Send Return to Quarantine for Approval
                   </button>
                 </div>
@@ -239,7 +250,7 @@ export default function ReturnsAuditPage({
                       <tr key={r.id}>
                         <td data-label="Return #">
                           <div className="mono cell-title">{r.id}</div>
-                          <div className="cell-sub mono">{r.date}</div>
+                          <div className="cell-sub mono date-nowrap">{fmtDate(r.date)}</div>
                         </td>
                         <td data-label="Invoice">
                           <div className="mono cell-title">{r.sales_invoice_id}</div>
@@ -317,7 +328,14 @@ export default function ReturnsAuditPage({
                 </div>
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <button type="submit" className="btn btn-primary">Submit Reversal Request</button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={!canEditReturns}
+                  title={canEditReturns ? 'Submit reversal request' : 'View only — permission disabled by Super Admin'}
+                >
+                  Submit Reversal Request
+                </button>
               </div>
             </form>
           )}
