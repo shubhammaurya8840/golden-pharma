@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { query } from './db.js';
 import { getTodayStr } from './utils/pharmaMath.js';
+import { hasPerm, resolvePermissions } from './permissions.js';
 
 const SECRET = process.env.JWT_SECRET || 'gp-dev-secret-change-in-production';
 
@@ -54,7 +55,7 @@ export async function requireAuth(req, res, next) {
       return res.status(401).json({ error: 'Authentication required. Please sign in.' });
     }
     const result = await query(
-      `SELECT id, username, role, panel_scope, name, title, is_active
+      `SELECT id, username, role, panel_scope, name, title, is_active, permissions
        FROM users WHERE id = $1`,
       [decoded.id]
     );
@@ -62,6 +63,7 @@ export async function requireAuth(req, res, next) {
     if (!user || !user.is_active) {
       return res.status(401).json({ error: 'Session expired or account disabled.' });
     }
+    user.permissions = resolvePermissions(user);
     req.user = user;
     next();
   } catch (err) {
@@ -78,6 +80,27 @@ export function requireRole(...roles) {
   };
 }
 
+// Operational action guard: blocks SuperAdmin (who is strictly read-only for business operations)
+// and enforces granular per-user permission checkboxes stored in PostgreSQL
+export function requirePermission(permKey) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    if (req.user.role === 'SUPERADMIN') {
+      return res.status(403).json({
+        error: 'Super Admin cannot perform operational edits, inventory changes, or approvals. Only Admin/authorized staff can perform this action.'
+      });
+    }
+    if (!hasPerm(req.user, permKey)) {
+      return res.status(403).json({
+        error: `Access denied: '${permKey}' permission is disabled for your account.`
+      });
+    }
+    next();
+  };
+}
+
 export function requirePanel(...scopes) {
   return (req, res, next) => {
     if (!req.user) return res.status(401).json({ error: 'Authentication required.' });
@@ -89,11 +112,12 @@ export function requirePanel(...scopes) {
   };
 }
 
-// Strict authority projection: never leak purchase cost or margins to Operator or external Retail channel
+// Strict authority projection: never leak purchase cost or margins to users without view_purchase_cost
 export function sanitizeBatchForUser(batch, user) {
   const canSeeCost =
     user &&
-    (user.role === 'SUPERADMIN' || (user.role === 'ADMIN' && (user.panel_scope === 'WHOLESALE' || user.panel_scope === 'ALL')));
+    (user.role === 'SUPERADMIN' ||
+      ((user.panel_scope === 'WHOLESALE' || user.panel_scope === 'ALL') && hasPerm(user, 'view_purchase_cost')));
   return {
     id: batch.id,
     shop_id: batch.shop_id,
@@ -153,7 +177,7 @@ export async function writeAuditAndNotify(client, {
     ]
   );
 
-  // Explicit business notification (e.g., EOD / Approval / Reversal sent to both Admin & Operator & SuperAdmin)
+  // Explicit business notification (strictly isolated: NEVER auto-broadcast SuperAdmin audit notices to Admin/Operator)
   if (notify) {
     const nId = `NTF-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     await client.query(
@@ -164,7 +188,7 @@ export async function writeAuditAndNotify(client, {
         nId,
         shop_id,
         channel,
-        JSON.stringify(notify.target_roles || ['SUPERADMIN', 'ADMIN', 'OPERATOR']),
+        JSON.stringify(notify.target_roles || ['ADMIN', 'OPERATOR']),
         notify.title,
         notify.message,
         notify.type || 'INFO',
@@ -175,8 +199,8 @@ export async function writeAuditAndNotify(client, {
     );
   }
 
-  // Anti-theft SuperAdmin alert: automatically notify SUPERADMIN whenever Admin or Operator edits/changes sensitive records
-  if ((severity === 'WARN' || severity === 'CRITICAL') && user.role !== 'SUPERADMIN' && !notify?.target_roles?.includes('SUPERADMIN')) {
+  // Silent Anti-Theft Alert: ONLY SUPERADMIN sees audit alerts (Admin & Operator remain unaware)
+  if ((severity === 'WARN' || severity === 'CRITICAL') && user.role !== 'SUPERADMIN') {
     const sId = `NTF-${Date.now()}-${crypto.randomBytes(2).toString('hex')}S`;
     await client.query(
       `INSERT INTO notifications

@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   title TEXT NOT NULL,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  permissions JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -270,7 +271,7 @@ CREATE TABLE IF NOT EXISTS day_closings (
   expected_upi NUMERIC(14,2) NOT NULL DEFAULT 0,
   actual_cash NUMERIC(14,2),
   actual_upi NUMERIC(14,2),
-  status TEXT NOT NULL CHECK (status IN ('PENDING', 'MISMATCHED', 'RECONCILED')),
+  status TEXT NOT NULL CHECK (status IN ('PENDING', 'MISMATCHED', 'RECONCILED', 'REJECTED')),
   closed_by TEXT,
   reviewed_by TEXT,
   note TEXT DEFAULT '',

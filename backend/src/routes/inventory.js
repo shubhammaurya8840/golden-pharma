@@ -4,7 +4,7 @@ import { query, withTx } from '../db.js';
 import {
   requireAuth,
   requirePanel,
-  requireRole,
+  requirePermission,
   sanitizeBatchForUser,
   writeAuditAndNotify
 } from '../security.js';
@@ -90,8 +90,8 @@ inventoryRouter.get('/categories', requireAuth, async (req, res, next) => {
   }
 });
 
-// POST /api/v1/inventory/categories (Admin / SuperAdmin)
-inventoryRouter.post('/categories', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+// POST /api/v1/inventory/categories (Admin / permitted staff only — SuperAdmin is read-only)
+inventoryRouter.post('/categories', requireAuth, requirePermission('edit_inventory'), async (req, res, next) => {
   try {
     const name = String(req.body?.name || '').trim();
     if (!name) return res.status(400).json({ error: 'Category name is required.' });
@@ -167,11 +167,11 @@ inventoryRouter.get('/batches', requireAuth, async (req, res, next) => {
   }
 });
 
-// POST /api/v1/inventory/medicines (Admin / SuperAdmin — Wholesale authority)
+// POST /api/v1/inventory/medicines (Admin / permitted Wholesale staff only)
 inventoryRouter.post(
   '/medicines',
   requireAuth,
-  requireRole('ADMIN', 'SUPERADMIN'),
+  requirePermission('edit_inventory'),
   requirePanel('WHOLESALE', 'ALL'),
   async (req, res, next) => {
     try {
@@ -228,11 +228,11 @@ inventoryRouter.post(
   }
 );
 
-// PUT /api/v1/inventory/medicines/:id (Admin / SuperAdmin — tracks Before/After diff for SuperAdmin)
+// PUT /api/v1/inventory/medicines/:id (tracks Before/After diff silently for SuperAdmin)
 inventoryRouter.put(
   '/medicines/:id',
   requireAuth,
-  requireRole('ADMIN', 'SUPERADMIN'),
+  requirePermission('edit_inventory'),
   requirePanel('WHOLESALE', 'ALL'),
   async (req, res, next) => {
     try {
@@ -297,7 +297,7 @@ inventoryRouter.put(
 inventoryRouter.post(
   '/medicines/batch',
   requireAuth,
-  requireRole('ADMIN', 'SUPERADMIN'),
+  requirePermission('edit_inventory'),
   requirePanel('WHOLESALE', 'ALL'),
   async (req, res, next) => {
     try {
@@ -350,7 +350,7 @@ inventoryRouter.post(
 );
 
 // POST /api/v1/inventory/deduct — Centralized atomic deduction API for Wholesale & Retail POS panels
-inventoryRouter.post('/deduct', requireAuth, async (req, res, next) => {
+inventoryRouter.post('/deduct', requireAuth, requirePermission('create_sales'), async (req, res, next) => {
   try {
     const { shop_id = 'SHOP-1', ref_doc, items } = req.body || {};
     if (!ref_doc || !Array.isArray(items) || items.length === 0) {
@@ -384,11 +384,11 @@ inventoryRouter.post('/deduct', requireAuth, async (req, res, next) => {
   }
 });
 
-// POST /api/v1/inventory/batches/:id/dispose — Dispose expired batch (Admin / SuperAdmin)
+// POST /api/v1/inventory/batches/:id/dispose — Dispose expired batch
 inventoryRouter.post(
   '/batches/:id/dispose',
   requireAuth,
-  requireRole('ADMIN', 'SUPERADMIN'),
+  requirePermission('edit_inventory'),
   requirePanel('WHOLESALE', 'ALL'),
   async (req, res, next) => {
     try {

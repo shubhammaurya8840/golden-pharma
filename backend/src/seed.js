@@ -1,5 +1,6 @@
 import { withTx, query } from './db.js';
 import { hashPassword } from './security.js';
+import { defaultPermissionsForRole } from './permissions.js';
 import { createInitialDb, SHOPS } from './data/seedData.js';
 import { TODAY, addDays } from './utils/pharmaMath.js';
 
@@ -9,7 +10,17 @@ export async function ensureSeeded() {
   if (!seedPromise) {
     seedPromise = (async () => {
       const check = await query('SELECT COUNT(*)::int AS c FROM shops');
-      if (check.rows[0].c > 0) return;
+      if (check.rows[0].c > 0) {
+        // Backfill default permissions for existing users whose permissions JSON is empty
+        const existingUsers = await query("SELECT id, role, permissions FROM users WHERE permissions = '{}'::jsonb");
+        for (const u of existingUsers.rows) {
+          await query('UPDATE users SET permissions = $1::jsonb WHERE id = $2', [
+            JSON.stringify(defaultPermissionsForRole(u.role)),
+            u.id
+          ]);
+        }
+        return;
+      }
 
       const init = createInitialDb();
       const shop = SHOPS[0];
@@ -42,9 +53,9 @@ export async function ensureSeeded() {
         ];
         for (const u of defaultUsers) {
           await client.query(
-            `INSERT INTO users (id, username, password_hash, role, panel_scope, name, title)
-             VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-            [u.id, u.username, hashPassword(u.pw), u.role, u.scope, u.name, u.title]
+            `INSERT INTO users (id, username, password_hash, role, panel_scope, name, title, permissions)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)`,
+            [u.id, u.username, hashPassword(u.pw), u.role, u.scope, u.name, u.title, JSON.stringify(defaultPermissionsForRole(u.role))]
           );
         }
 

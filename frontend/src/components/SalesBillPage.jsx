@@ -13,6 +13,7 @@ import {
   tabsPerCarton,
   toBaseTablets
 } from '../utils/pharmaMath';
+import { hasPerm } from '../utils/permissions';
 
 export default function SalesBillPage({
   db,
@@ -28,10 +29,12 @@ export default function SalesBillPage({
   onOpenDoc,
   onToast
 }) {
-  const isAdmin = user.role === 'ADMIN' || user.role === 'SUPERADMIN';
+  const isSuper = user.role === 'SUPERADMIN';
+  const canCreateSales = !isSuper && hasPerm(user, 'create_sales');
+  const isAdmin = isSuper || hasPerm(user, 'view_purchase_cost');
   const customers = db.parties.filter(p => p.type === 'Customer');
   const shopInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id);
-  const [subTab, setSubTab] = useState('new'); // 'new' | 'history'
+  const [subTab, setSubTab] = useState(canCreateSales ? 'new' : 'history'); // 'new' | 'history'
   const [histSearch, setHistSearch] = useState('');
   const [partyId, setPartyId] = useState(customers[0]?.id || '');
   const [search, setSearch] = useState('');
@@ -256,9 +259,11 @@ export default function SalesBillPage({
     <div className="container stack-md">
       <div className="toolbar">
         <div className="seg-group">
-          <button type="button" className={`seg-btn ${subTab === 'new' ? 'active' : ''}`} onClick={() => setSubTab('new')}>
-            New Sales Bill
-          </button>
+          {canCreateSales && (
+            <button type="button" className={`seg-btn ${subTab === 'new' ? 'active' : ''}`} onClick={() => setSubTab('new')}>
+              New Sales Bill
+            </button>
+          )}
           <button type="button" className={`seg-btn ${subTab === 'history' ? 'active' : ''}`} onClick={() => setSubTab('history')}>
             Sales History ({shopInvoices.length})
           </button>

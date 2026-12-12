@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { TODAY, daysUntil, fmtINR, formatBaseBreakdown, isDLExpired, round2 } from '../utils/pharmaMath';
 import { printElementNode } from '../utils/printDoc';
+import { hasPerm } from '../utils/permissions';
 import PrintHeader from './PrintHeader';
 
 export default function PartiesKhataPage({
@@ -13,7 +14,9 @@ export default function PartiesKhataPage({
   onSendOverdueReminder,
   onToast
 }) {
-  const isAdmin = user.role === 'ADMIN' || user.role === 'SUPERADMIN';
+  const isSuper = user.role === 'SUPERADMIN';
+  const canManageParties = !isSuper && hasPerm(user, 'manage_parties');
+  const canSeeSuppliers = isSuper || hasPerm(user, 'manage_parties') || hasPerm(user, 'create_purchase');
   const [filter, setFilter] = useState('all'); // 'all' | 'Customer' | 'Supplier' | 'overdue'
   const [search, setSearch] = useState('');
   const [drawerPartyId, setDrawerPartyId] = useState(null);
@@ -167,7 +170,7 @@ export default function PartiesKhataPage({
           <button type="button" className={`pill-btn ${filter === 'Customer' ? 'active' : ''}`} onClick={() => setFilter('Customer')}>
             Customers ({db.parties.filter(p => p.type === 'Customer').length})
           </button>
-          {isAdmin && (
+          {canSeeSuppliers && (
             <button type="button" className={`pill-btn ${filter === 'Supplier' ? 'active' : ''}`} onClick={() => setFilter('Supplier')}>
               Suppliers ({db.parties.filter(p => p.type === 'Supplier').length})
             </button>
@@ -186,7 +189,7 @@ export default function PartiesKhataPage({
             value={search}
             onChange={e => setSearch(e.target.value)}
           />
-          {isAdmin && (
+          {canManageParties && (
             <button type="button" className="btn btn-primary btn--sm" onClick={onOpenAddParty}>
               + Add Party
             </button>
@@ -244,12 +247,12 @@ export default function PartiesKhataPage({
                       </td>
                       <td data-label="Actions" className="num" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
                         <div style={{ display: 'inline-flex', gap: 6 }}>
-                          {partyOverdue && (
+                          {canManageParties && partyOverdue && (
                             <button type="button" className="btn btn-tint btn--xs" onClick={() => copyReminder(partyOverdue)}>
                               {partyOverdue.reminder_sent_at ? 'Reminded' : 'Remind'}
                             </button>
                           )}
-                          {isAdmin && (
+                          {canManageParties && (
                             <>
                               <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenPayment(p.id)}>+ Pay</button>
                               <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenEditParty(p)}>Edit</button>
@@ -279,7 +282,7 @@ export default function PartiesKhataPage({
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                {isAdmin && (
+                {canManageParties && (
                   <button type="button" className="btn btn-tint btn--sm" onClick={() => onOpenPayment(drawerParty.id)}>
                     + Payment
                   </button>

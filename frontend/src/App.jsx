@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { SHOPS } from './data/seedData';
 import { TODAY, addDays, round2 } from './utils/pharmaMath';
 import { apiRequest, getAuthToken, setAuthToken } from './utils/api';
+import { hasPerm } from './utils/permissions';
 import LoginView from './components/LoginView';
 import OverviewPage from './components/OverviewPage';
 import SalesBillPage from './components/SalesBillPage';
@@ -56,16 +57,16 @@ function loadSession() {
 }
 
 const NAV_ITEMS = [
-  { id: 'overview', label: 'Overview', roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'] },
-  { id: 'sales', label: 'Sales Bill', roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'] },
-  { id: 'purchase', label: 'Purchase & PO', roles: ['SUPERADMIN', 'ADMIN'] },
-  { id: 'inventory', label: 'Inventory', roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'] },
-  { id: 'returns', label: 'Returns & Audit', roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'] },
-  { id: 'parties', label: 'Parties & Khata', roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'] },
-  { id: 'closings', label: 'Closings', roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'] },
-  { id: 'reports', label: 'Reports', roles: ['SUPERADMIN', 'ADMIN'] },
-  { id: 'users', label: 'Users', roles: ['SUPERADMIN', 'ADMIN'] },
-  { id: 'superadmin', label: 'Super Admin', roles: ['SUPERADMIN'] }
+  { id: 'overview', label: 'Overview', allow: () => true },
+  { id: 'sales', label: 'Sales Bill', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'create_sales') },
+  { id: 'purchase', label: 'Purchase & PO', allow: u => u.role !== 'SUPERADMIN' && hasPerm(u, 'create_purchase') },
+  { id: 'inventory', label: 'Inventory', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'view_inventory') },
+  { id: 'returns', label: 'Returns & Audit', allow: u => u.role !== 'SUPERADMIN' && hasPerm(u, 'edit_delete_sales') },
+  { id: 'parties', label: 'Parties & Khata', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'manage_parties') || hasPerm(u, 'create_sales') },
+  { id: 'closings', label: 'Closings', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'submit_eod') || hasPerm(u, 'approve_requests') },
+  { id: 'reports', label: 'Reports', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'view_reports') },
+  { id: 'users', label: 'Users', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'manage_users') },
+  { id: 'superadmin', label: 'Oversight Logs', allow: u => u.role === 'SUPERADMIN' }
 ];
 
 export default function App() {
@@ -98,6 +99,9 @@ export default function App() {
     if (!silent) setLoadingState(true);
     try {
       const data = await apiRequest('/state');
+      if (data.user) {
+        setUser(prev => (prev ? { ...prev, ...data.user } : data.user));
+      }
       setDb(prev => ({ ...prev, ...data }));
     } catch (err) {
       if (err.status === 401) {
@@ -176,8 +180,14 @@ export default function App() {
 
   const isSuper = user.role === 'SUPERADMIN';
   const isAdmin = user.role === 'ADMIN' || isSuper;
+  const canEditInv = !isSuper && hasPerm(user, 'edit_inventory');
+  const canCreatePurchase = !isSuper && hasPerm(user, 'create_purchase');
+  const canManageParties = !isSuper && hasPerm(user, 'manage_parties');
+  const canApprove = !isSuper && hasPerm(user, 'approve_requests');
+  const canViewReports = isSuper || hasPerm(user, 'view_reports');
+  const canManageUsers = isSuper || hasPerm(user, 'manage_users');
   const activeShop = db.shop || SHOPS[0];
-  const visibleNav = NAV_ITEMS.filter(n => n.roles.includes(user.role));
+  const visibleNav = NAV_ITEMS.filter(n => n.allow(user));
   const currentTab = visibleNav.some(n => n.id === tab) ? tab : 'overview';
 
   // Day-End Lock Evaluation
@@ -211,7 +221,7 @@ export default function App() {
   }
 
   async function handleSavePurchase(purPayload) {
-    if (!isAdmin) return;
+    if (!canCreatePurchase) return;
     try {
       const res = await apiRequest('/purchases', { method: 'POST', body: JSON.stringify(purPayload) });
       toast(`Purchase ${res.purchase.id} saved & centralized stock updated.`, 'ok');
@@ -223,7 +233,7 @@ export default function App() {
   }
 
   async function handleReceivePendingPO(poId) {
-    if (!isAdmin) return;
+    if (!canCreatePurchase) return;
     try {
       const res = await apiRequest(`/pending-pos/${poId}/receive`, { method: 'POST' });
       toast(`Pending PO ${res.poId} received & voucher ${res.purId} created.`, 'ok');
@@ -234,7 +244,7 @@ export default function App() {
   }
 
   async function handleClearExpired(batchId) {
-    if (!isAdmin) return;
+    if (!canEditInv) return;
     try {
       await apiRequest(`/inventory/batches/${batchId}/dispose`, { method: 'POST' });
       toast('Expired batch disposed & logged to immutable ledger.', 'info');
@@ -255,7 +265,7 @@ export default function App() {
   }
 
   async function handleInspectQuarantine(qrnId, approveRestock) {
-    if (!isAdmin) return;
+    if (!canApprove) return;
     try {
       await apiRequest(`/quarantine/${qrnId}/inspect`, {
         method: 'POST',
@@ -282,7 +292,7 @@ export default function App() {
   }
 
   async function handleReviewCancelRequest(crId, approve) {
-    if (!isAdmin) return;
+    if (!canApprove) return;
     try {
       await apiRequest(`/cancel-requests/${crId}/review`, {
         method: 'POST',
@@ -296,7 +306,7 @@ export default function App() {
   }
 
   async function handleTriggerBlindAudit(rackId) {
-    if (!isAdmin) return;
+    if (!canApprove) return;
     try {
       const res = await apiRequest('/audits', {
         method: 'POST',
@@ -331,10 +341,10 @@ export default function App() {
     try {
       const res = await apiRequest('/day-closings', { method: 'POST', body: JSON.stringify(payload) });
       toast(
-        res.closing.status === 'RECONCILED'
-          ? 'Day-End Cash/UPI tallied & reconciled. Notification sent.'
-          : 'Mismatch detected — billing locked until Admin unlock.',
-        res.closing.status === 'RECONCILED' ? 'ok' : 'err'
+        res.closing.status === 'PENDING'
+          ? 'Day-End Tally submitted — waiting for Admin approval.'
+          : 'Mismatch detected — billing locked until Admin review.',
+        res.closing.status === 'PENDING' ? 'ok' : 'err'
       );
       await refreshState({ silent: true });
     } catch (err) {
@@ -342,11 +352,19 @@ export default function App() {
     }
   }
 
-  async function handleResolveClosingMismatch(closingId) {
-    if (!isAdmin) return;
+  async function handleResolveClosingMismatch(closingId, decision = 'APPROVE') {
+    if (!canApprove) return;
     try {
-      await apiRequest(`/day-closings/${closingId}/unlock`, { method: 'POST' });
-      toast('Day-End mismatch approved & unlocked. Both Admin & Operator notified.', 'ok');
+      await apiRequest(`/day-closings/${closingId}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ decision })
+      });
+      toast(
+        decision === 'REJECT'
+          ? 'Day-End returned to Operator for re-entry. Both notified.'
+          : 'Day-End approved & reconciled. Both Admin & Operator notified.',
+        'ok'
+      );
       await refreshState({ silent: true });
     } catch (err) {
       toast(err.message, 'err');
@@ -354,7 +372,7 @@ export default function App() {
   }
 
   async function handleAddMedicinesBatch(newMeds) {
-    if (!isAdmin || !Array.isArray(newMeds) || newMeds.length === 0) return;
+    if (!canEditInv || !Array.isArray(newMeds) || newMeds.length === 0) return;
     try {
       await apiRequest('/inventory/medicines/batch', { method: 'POST', body: JSON.stringify({ medicines: newMeds }) });
       await refreshState({ silent: true });
@@ -365,7 +383,7 @@ export default function App() {
 
   async function saveMedicineModal(e) {
     e.preventDefault();
-    if (!isAdmin) return;
+    if (!canEditInv) return;
     const f = e.target;
     const payload = {
       name: f.medName.value.trim(),
@@ -399,7 +417,7 @@ export default function App() {
 
   async function savePartyModal(e) {
     e.preventDefault();
-    if (!isAdmin) return;
+    if (!canManageParties) return;
     const f = e.target;
     const gstin = f.gstin.value.trim().toUpperCase();
     const payload = {
@@ -429,7 +447,7 @@ export default function App() {
 
   async function savePaymentModal(e) {
     e.preventDefault();
-    if (!isAdmin || !payModal) return;
+    if (!canManageParties || !payModal) return;
     try {
       const res = await apiRequest('/payments', { method: 'POST', body: JSON.stringify(payModal) });
       toast(`Payment ${res.ref} recorded.`, 'ok');
@@ -454,12 +472,11 @@ export default function App() {
     } catch (_) {}
   }
 
-  const pendingApprovalsCount =
-    db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING').length +
-    (isAdmin
-      ? db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id && q.status === 'QUARANTINE').length +
-        db.day_closings.filter(c => c.shop_id === activeShop.shop_id && c.status === 'MISMATCHED').length
-      : 0);
+  const pendingApprovalsCount = canApprove
+    ? db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING').length +
+      db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id && q.status === 'QUARANTINE').length +
+      db.day_closings.filter(c => c.shop_id === activeShop.shop_id && (c.status === 'PENDING' || c.status === 'MISMATCHED')).length
+    : 0;
 
   return (
     <div className="shell">
@@ -653,16 +670,16 @@ export default function App() {
                 />
               )}
 
-              {currentTab === 'reports' && isAdmin && (
+              {currentTab === 'reports' && canViewReports && (
                 <ReportsPage activeShop={activeShop} onToast={toast} />
               )}
 
-              {currentTab === 'users' && isAdmin && (
+              {currentTab === 'users' && canManageUsers && (
                 <UsersManagePage db={db} user={user} onRefresh={() => refreshState({ silent: true })} onToast={toast} />
               )}
 
               {currentTab === 'superadmin' && isSuper && (
-                <SuperAdminPage db={db} onToast={toast} />
+                <SuperAdminPage db={db} onToast={toast} onNavigate={navigateTo} />
               )}
             </>
           )}

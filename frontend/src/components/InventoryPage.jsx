@@ -8,6 +8,7 @@ import {
   tabsPerCarton
 } from '../utils/pharmaMath';
 import { printElementNode } from '../utils/printDoc';
+import { hasPerm } from '../utils/permissions';
 import PrintHeader from './PrintHeader';
 
 export default function InventoryPage({
@@ -20,7 +21,10 @@ export default function InventoryPage({
   onOpenAddMedicine,
   onOpenEditMedicine
 }) {
-  const isAdmin = user.role === 'ADMIN' || user.role === 'SUPERADMIN';
+  const isSuper = user.role === 'SUPERADMIN';
+  const canEditInv = !isSuper && hasPerm(user, 'edit_inventory');
+  const canApprove = !isSuper && hasPerm(user, 'approve_requests');
+  const canViewCost = isSuper || hasPerm(user, 'view_purchase_cost');
   const [view, setView] = useState(initialView || 'batches'); // 'batches' | 'master' | 'ledger' | 'quarantine'
   const [filter, setFilter] = useState('all'); // 'all' | 'low' | 'near' | 'expired'
   const [search, setSearch] = useState('');
@@ -87,7 +91,7 @@ export default function InventoryPage({
           <button type="button" className="btn btn-glass btn--sm" onClick={() => printElementNode(stockPrintRef.current)}>
             Print
           </button>
-          {isAdmin && (
+          {canEditInv && (
             <button type="button" className="btn btn-primary btn--sm" onClick={onOpenAddMedicine}>
               + Add Medicine
             </button>
@@ -122,7 +126,7 @@ export default function InventoryPage({
           </div>
 
           {(() => {
-            const showDisposeCol = isAdmin && filteredBatches.some(r => r.st.code === 'EXPIRED');
+            const showDisposeCol = canEditInv && filteredBatches.some(r => r.st.code === 'EXPIRED');
             return (
               <div className="glass-panel">
                 <div className="table-wrap">
@@ -163,7 +167,7 @@ export default function InventoryPage({
                             </td>
                             <td data-label="PTS / Tab" className="num">
                               <div className="cell-title">{fmtINR(b.pts_per_base)}</div>
-                              {isAdmin && <div className="cell-sub">Cost {fmtINR(b.cost_per_base)}</div>}
+                              {canViewCost && <div className="cell-sub">Cost {fmtINR(b.cost_per_base)}</div>}
                             </td>
                             {showDisposeCol && (
                               <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
@@ -198,7 +202,7 @@ export default function InventoryPage({
                   <th>Rack</th>
                   <th>Pack</th>
                   <th className="num">PTR / MRP</th>
-                  {isAdmin && <th className="num">Edit</th>}
+                  {canEditInv && <th className="num">Edit</th>}
                 </tr>
               </thead>
               <tbody>
@@ -216,7 +220,7 @@ export default function InventoryPage({
                       {fmtINR(m.ptr_per_strip)}
                       <div className="cell-sub">MRP {fmtINR(m.mrp_per_strip)}</div>
                     </td>
-                    {isAdmin && (
+                    {canEditInv && (
                       <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
                         <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenEditMedicine(m)}>Edit</button>
                       </td>
@@ -244,12 +248,12 @@ export default function InventoryPage({
                   <th className="num">Qty (Base)</th>
                   <th className="num">Credit Value</th>
                   <th>Status</th>
-                  {isAdmin && <th className="num">Inspection</th>}
+                  {canApprove && <th className="num">Inspection</th>}
                 </tr>
               </thead>
               <tbody>
                 {shopQuarantine.length === 0 ? (
-                  <tr><td colSpan={isAdmin ? 7 : 6} className="empty-cell">No items in quarantine.</td></tr>
+                  <tr><td colSpan={canApprove ? 7 : 6} className="empty-cell">No items in quarantine.</td></tr>
                 ) : (
                   shopQuarantine.map(q => (
                     <tr key={q.id}>
@@ -266,7 +270,7 @@ export default function InventoryPage({
                           {q.status}
                         </span>
                       </td>
-                      {isAdmin && (
+                      {canApprove && (
                         <td data-label="Inspection" className="num" style={{ whiteSpace: 'nowrap' }}>
                           {q.status === 'QUARANTINE' ? (
                             <div style={{ display: 'inline-flex', gap: 6 }}>
@@ -294,7 +298,7 @@ export default function InventoryPage({
       {view === 'ledger' && (
         <div className="glass-panel">
           <div className="panel-head">
-            <h2 className="panel-title">Immutable Per-Tablet Stock Ledger ({activeShop.shop_id})</h2>
+            <h2 className="panel-title">Stock Movement Ledger ({activeShop.shop_id})</h2>
           </div>
           <div className="table-wrap">
             <table className="tbl">

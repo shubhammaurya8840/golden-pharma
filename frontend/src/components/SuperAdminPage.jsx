@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { apiRequest } from '../utils/api';
 
-export default function SuperAdminPage({ db, onToast }) {
+export default function SuperAdminPage({ db, onToast, onNavigate }) {
   const [logs, setLogs] = useState(db.audit_logs || []);
   const [actorSummary, setActorSummary] = useState([]);
   const [filterSeverity, setFilterSeverity] = useState('all'); // 'all' | 'sensitive'
@@ -31,6 +31,17 @@ export default function SuperAdminPage({ db, onToast }) {
 
   return (
     <div className="container stack-md">
+      <div className="notice notice--info" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <div>
+          <strong>Private Activity Audit (Super Admin Only):</strong> Admin &amp; Operator cannot see audit logs. Login/logout events are excluded. Use <strong>Users &amp; Permissions</strong> to edit staff names or untick module access.
+        </div>
+        {onNavigate && (
+          <button type="button" className="btn btn-primary btn--sm" onClick={() => onNavigate('users')} style={{ whiteSpace: 'nowrap' }}>
+            Manage Users &amp; Permissions
+          </button>
+        )}
+      </div>
+
       <div className="kpi-grid">
         <div className="kpi-card">
           <div className="kpi-label">Total Logged Actions</div>

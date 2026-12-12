@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { TODAY, fmtINR, round2 } from '../utils/pharmaMath';
+import { hasPerm } from '../utils/permissions';
 
 export default function ClosingsControlPage({
   db,
@@ -12,20 +13,28 @@ export default function ClosingsControlPage({
   onInspectQuarantine,
   onOpenDoc
 }) {
-  const isAdmin = user.role === 'ADMIN' || user.role === 'SUPERADMIN';
+  const isSuper = user.role === 'SUPERADMIN';
+  const canApprove = !isSuper && hasPerm(user, 'approve_requests');
+  const canSubmitEod = !isSuper && hasPerm(user, 'submit_eod');
+
   const [subTab, setSubTab] = useState(
-    initialSubTab && (initialSubTab !== 'approvals' || isAdmin) ? initialSubTab : 'closing'
-  ); // 'closing' | 'approvals' | 'logs'
+    initialSubTab === 'approvals' && canApprove ? 'approvals' : 'closing'
+  ); // 'closing' | 'approvals'
 
   React.useEffect(() => {
-    if (initialSubTab && (initialSubTab !== 'approvals' || isAdmin)) {
-      setSubTab(initialSubTab);
+    if (initialSubTab === 'approvals' && canApprove) {
+      setSubTab('approvals');
+    } else if (!canApprove && subTab === 'approvals') {
+      setSubTab('closing');
     }
-  }, [initialSubTab, isAdmin]);
+  }, [initialSubTab, canApprove]);
 
   const shopClosings = db.day_closings.filter(c => c.shop_id === activeShop.shop_id);
-  const pendingClosing = shopClosings.find(c => c.status === 'PENDING');
-  const targetClosing = pendingClosing || shopClosings.find(c => c.business_date === TODAY);
+  const pendingPriorClosing = shopClosings.find(
+    c => c.business_date < TODAY && (c.status === 'PENDING' || c.status === 'MISMATCHED')
+  );
+  const todayClosing = shopClosings.find(c => c.business_date === TODAY);
+  const targetClosing = pendingPriorClosing || todayClosing;
 
   const todayCashSys = db.party_ledger
     .filter(l => l.shop_id === activeShop.shop_id && l.date === TODAY && l.mode === 'Cash')
@@ -34,8 +43,8 @@ export default function ClosingsControlPage({
     .filter(l => l.shop_id === activeShop.shop_id && l.date === TODAY && l.mode === 'UPI')
     .reduce((s, l) => s + l.credit - l.debit, 0);
 
-  const expectedCash = pendingClosing ? pendingClosing.expected_cash : Math.max(0, round2(todayCashSys));
-  const expectedUpi = pendingClosing ? pendingClosing.expected_upi : Math.max(0, round2(todayUpiSys));
+  const expectedCash = pendingPriorClosing ? pendingPriorClosing.expected_cash : Math.max(0, round2(todayCashSys));
+  const expectedUpi = pendingPriorClosing ? pendingPriorClosing.expected_upi : Math.max(0, round2(todayUpiSys));
 
   const [actualCash, setActualCash] = useState(expectedCash);
   const [actualUpi, setActualUpi] = useState(expectedUpi);
@@ -46,16 +55,25 @@ export default function ClosingsControlPage({
     setActualUpi(expectedUpi);
   }, [expectedCash, expectedUpi]);
 
-  const isTodayDone = !pendingClosing && targetClosing?.status === 'RECONCILED';
-  const isTodayMismatched = !pendingClosing && targetClosing?.status === 'MISMATCHED';
+  const hasNewCollectionsSinceApproval =
+    targetClosing?.status === 'RECONCILED' &&
+    !pendingPriorClosing &&
+    (Math.abs(expectedCash - Number(targetClosing.expected_cash || 0)) >= 0.01 ||
+      Math.abs(expectedUpi - Number(targetClosing.expected_upi || 0)) >= 0.01);
+
+  const isTodayPending = targetClosing?.status === 'PENDING';
+  const isTodayMismatched = targetClosing?.status === 'MISMATCHED';
+  const isTodayDone = targetClosing?.status === 'RECONCILED' && !hasNewCollectionsSinceApproval;
+  const isReturnedForReentry = targetClosing?.status === 'REJECTED';
 
   const shopCancelReqs = db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id);
   const shopQuarantine = db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id);
   const pendingQuarantine = shopQuarantine.filter(q => q.status === 'QUARANTINE');
-  const mismatchClosings = db.day_closings.filter(c => c.shop_id === activeShop.shop_id && c.status === 'MISMATCHED');
+  const reviewClosings = db.day_closings.filter(
+    c => c.shop_id === activeShop.shop_id && (c.status === 'PENDING' || c.status === 'MISMATCHED')
+  );
   const pendingCancelsCount = shopCancelReqs.filter(c => c.status === 'PENDING').length;
-  const totalPendingApprovals = pendingCancelsCount + pendingQuarantine.length + mismatchClosings.length;
-  const shopLogs = db.audit_logs.filter(l => l.shop_id === activeShop.shop_id);
+  const totalPendingApprovals = pendingCancelsCount + pendingQuarantine.length + reviewClosings.length;
 
   function fmtMoney(n) {
     return `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -74,10 +92,11 @@ export default function ClosingsControlPage({
 
   function handleClosingSubmit(e) {
     e.preventDefault();
+    if (!canSubmitEod) return;
     onSubmitDayClosing({
       closingId: targetClosing?.id || null,
       shop_id: activeShop.shop_id,
-      business_date: pendingClosing ? pendingClosing.business_date : TODAY,
+      business_date: pendingPriorClosing ? pendingPriorClosing.business_date : TODAY,
       expected_cash: expectedCash,
       expected_upi: expectedUpi,
       actual_cash: round2(Number(actualCash) || 0),
@@ -87,20 +106,23 @@ export default function ClosingsControlPage({
     setNote('');
   }
 
+  function badgeClassForStatus(status) {
+    if (status === 'RECONCILED') return 'badge--ok';
+    if (status === 'MISMATCHED' || status === 'REJECTED') return 'badge--danger';
+    return 'badge--warn';
+  }
+
   return (
     <div className="container stack-md">
       <div className="seg-group" style={{ alignSelf: 'flex-start' }}>
         <button type="button" className={`seg-btn ${subTab === 'closing' ? 'active' : ''}`} onClick={() => setSubTab('closing')}>
           Day-End Tally
         </button>
-        {isAdmin && (
+        {canApprove && (
           <button type="button" className={`seg-btn ${subTab === 'approvals' ? 'active' : ''}`} onClick={() => setSubTab('approvals')}>
             Approvals ({totalPendingApprovals})
           </button>
         )}
-        <button type="button" className={`seg-btn ${subTab === 'logs' ? 'active' : ''}`} onClick={() => setSubTab('logs')}>
-          Activity Log ({shopLogs.length})
-        </button>
       </div>
 
       {subTab === 'closing' && (
@@ -108,29 +130,59 @@ export default function ClosingsControlPage({
           <div className="glass-panel panel-pad stack-md">
             <div>
               <h2 className="panel-title">
-                {pendingClosing
-                  ? `Pending Prior Day Closing (${pendingClosing.business_date}) — Required to Unlock Billing`
+                {pendingPriorClosing
+                  ? `Pending Prior Day Closing (${pendingPriorClosing.business_date})`
                   : `Today's Day-End Cash & UPI Tally (${TODAY})`}
               </h2>
               <p className="cell-sub">
-                Physical Cash and UPI must reconcile 100% with system net collections. Any mismatch locks billing until Admin review.
+                Submit physical Cash and UPI count for Admin verification. Any variance locks billing until Admin review.
               </p>
             </div>
 
-            {isTodayDone ? (
+            {isSuper ? (
+              <div className="notice notice--info">
+                <div>
+                  <strong>Read-Only View:</strong> Super Admin monitors closing status only. Only Admin / authorized staff submit or approve Day-End Tallies.
+                </div>
+              </div>
+            ) : isTodayDone ? (
               <div className="notice notice--ok">
                 <div>
-                  <strong>Day-End Approved &amp; Reconciled:</strong> Cash ({fmtINR(targetClosing.actual_cash)}) and UPI ({fmtINR(targetClosing.actual_upi)}) for <span className="mono">{TODAY}</span> are already tallied and locked against duplicate requests.
+                  <strong>Approved by Admin:</strong> Cash ({fmtINR(targetClosing.actual_cash)}) and UPI ({fmtINR(targetClosing.actual_upi)}) for <span className="mono">{targetClosing.business_date}</span> are approved and locked against duplicate requests.
+                </div>
+              </div>
+            ) : isTodayPending ? (
+              <div className="notice notice--warn">
+                <div>
+                  <strong>Waiting for Admin Approval:</strong> Tally for <span className="mono">{targetClosing.business_date}</span> (Cash {fmtINR(targetClosing.actual_cash)}, UPI {fmtINR(targetClosing.actual_upi)}) has been submitted and is pending Admin approval. Duplicate submission is disabled.
                 </div>
               </div>
             ) : isTodayMismatched ? (
               <div className="notice notice--danger">
                 <div>
-                  <strong>Mismatch Lock Active:</strong> Day-End Tally for <span className="mono">{TODAY}</span> is awaiting Admin / Super Admin approval &amp; unlock. Duplicate submission blocked.
+                  <strong>Mismatch Lock Active:</strong> Day-End Tally for <span className="mono">{targetClosing.business_date}</span> has a variance and is awaiting Admin review.
                 </div>
+              </div>
+            ) : !canSubmitEod ? (
+              <div className="notice notice--warn">
+                <div>Day-End submission permission is currently disabled for your account.</div>
               </div>
             ) : (
               <form onSubmit={handleClosingSubmit} className="stack-md">
+                {isReturnedForReentry && (
+                  <div className="notice notice--warn">
+                    <div>
+                      <strong>Returned by Admin:</strong> Please verify physical Cash &amp; UPI and re-submit today&apos;s tally for approval.
+                    </div>
+                  </div>
+                )}
+                {hasNewCollectionsSinceApproval && (
+                  <div className="notice notice--info">
+                    <div>
+                      <strong>New Collections Recorded:</strong> Additional Cash/UPI transactions arrived after prior approval. Submit updated Day-End Tally for Admin review.
+                    </div>
+                  </div>
+                )}
                 <div className="grid-4">
                   <div className="glass-well" style={{ padding: '10px 12px' }}>
                     <div className="cell-sub">System Cash</div>
@@ -178,12 +230,12 @@ export default function ClosingsControlPage({
                     <th className="num">Actual (Cash + UPI)</th>
                     <th>Status</th>
                     <th>Note</th>
-                    {isAdmin && <th className="num">Admin Action</th>}
+                    {canApprove && <th className="num">Admin Action</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {shopClosings.length === 0 ? (
-                    <tr><td colSpan={isAdmin ? 6 : 5} className="empty-cell">No closing records for this shop.</td></tr>
+                    <tr><td colSpan={canApprove ? 6 : 5} className="empty-cell">No closing records for this shop.</td></tr>
                   ) : (
                     shopClosings.map(dc => (
                       <tr key={dc.id}>
@@ -193,17 +245,24 @@ export default function ClosingsControlPage({
                           {dc.actual_cash === null ? '—' : fmtINR(dc.actual_cash + dc.actual_upi)}
                         </td>
                         <td data-label="Status">
-                          <span className={`badge ${dc.status === 'RECONCILED' ? 'badge--ok' : dc.status === 'MISMATCHED' ? 'badge--danger' : 'badge--warn'}`}>
-                            {dc.status}
+                          <span className={`badge ${badgeClassForStatus(dc.status)}`}>
+                            {dc.status === 'PENDING' ? 'PENDING APPROVAL' : dc.status}
                           </span>
                         </td>
                         <td data-label="Note" className="secondary">{dc.note || '—'}</td>
-                        {isAdmin && (
-                          <td data-label="Action" className="num">
-                            {dc.status === 'MISMATCHED' && (
-                              <button type="button" className="btn btn-tint btn--xs" onClick={() => onResolveClosingMismatch(dc.id)}>
-                                Unlock &amp; Reconcile
-                              </button>
+                        {canApprove && (
+                          <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
+                            {(dc.status === 'PENDING' || dc.status === 'MISMATCHED') ? (
+                              <div style={{ display: 'inline-flex', gap: 6 }}>
+                                <button type="button" className="btn btn-tint btn--xs" onClick={() => onResolveClosingMismatch(dc.id, 'APPROVE')}>
+                                  Approve
+                                </button>
+                                <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onResolveClosingMismatch(dc.id, 'REJECT')}>
+                                  Send Back
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="muted">—</span>
                             )}
                           </td>
                         )}
@@ -217,13 +276,13 @@ export default function ClosingsControlPage({
         </div>
       )}
 
-      {subTab === 'approvals' && isAdmin && (
+      {subTab === 'approvals' && canApprove && (
         <div className="stack-lg">
-          {mismatchClosings.length > 0 && (
+          {reviewClosings.length > 0 && (
             <div className="glass-panel">
               <div className="panel-head">
-                <h2 className="panel-title">Day-End Cash / UPI Mismatch Locks ({mismatchClosings.length})</h2>
-                <span className="badge badge--danger">Billing Locked</span>
+                <h2 className="panel-title">Day-End Closing Approvals ({reviewClosings.length})</h2>
+                <span className="badge badge--warn">Admin Review</span>
               </div>
               <div className="table-wrap">
                 <table className="tbl">
@@ -232,25 +291,36 @@ export default function ClosingsControlPage({
                       <th>Date</th>
                       <th className="num">Expected Cash / UPI</th>
                       <th className="num">Actual Declared</th>
+                      <th>Status</th>
                       <th>Note</th>
                       <th className="num">Action</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {mismatchClosings.map(c => (
+                    {reviewClosings.map(c => (
                       <tr key={c.id}>
                         <td data-label="Date" className="mono cell-title">{c.business_date}<div className="cell-sub">{c.id}</div></td>
                         <td data-label="Expected" className="num mono">
                           {fmtMoney(c.expected_cash)} / {fmtMoney(c.expected_upi)}
                         </td>
-                        <td data-label="Declared" className="num mono text-danger">
+                        <td data-label="Declared" className={`num mono ${c.status === 'MISMATCHED' ? 'text-danger' : 'text-ok'}`}>
                           {fmtMoney(c.actual_cash)} / {fmtMoney(c.actual_upi)}
                         </td>
-                        <td data-label="Note" className="secondary">{c.note || 'Cash/UPI variance'}</td>
+                        <td data-label="Status">
+                          <span className={`badge ${badgeClassForStatus(c.status)}`}>
+                            {c.status === 'PENDING' ? 'PENDING APPROVAL' : c.status}
+                          </span>
+                        </td>
+                        <td data-label="Note" className="secondary">{c.note || '—'}</td>
                         <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
-                          <button type="button" className="btn btn-tint btn--xs" onClick={() => onResolveClosingMismatch(c.id)}>
-                            Unlock
-                          </button>
+                          <div style={{ display: 'inline-flex', gap: 6 }}>
+                            <button type="button" className="btn btn-tint btn--xs" onClick={() => onResolveClosingMismatch(c.id, 'APPROVE')}>
+                              Approve
+                            </button>
+                            <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onResolveClosingMismatch(c.id, 'REJECT')}>
+                              Send Back
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -381,38 +451,6 @@ export default function ClosingsControlPage({
                 </tbody>
               </table>
             </div>
-          </div>
-        </div>
-      )}
-
-      {subTab === 'logs' && (
-        <div className="glass-panel">
-          <div className="panel-head">
-            <h2 className="panel-title">Tamper-Proof Audit Trail ({activeShop.shortName})</h2>
-          </div>
-          <div className="table-wrap">
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>Timestamp</th>
-                  <th>Actor</th>
-                  <th>Action</th>
-                  <th>Before</th>
-                  <th>After</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shopLogs.map(log => (
-                  <tr key={log.id}>
-                    <td data-label="Time" className="mono secondary">{log.timestamp}</td>
-                    <td data-label="Actor" className="cell-title">{log.actor_name}</td>
-                    <td data-label="Action" className="mono">{log.action_type}</td>
-                    <td data-label="Before" className="secondary">{log.before_state}</td>
-                    <td data-label="After" className="cell-title">{log.after_state}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
           </div>
         </div>
       )}

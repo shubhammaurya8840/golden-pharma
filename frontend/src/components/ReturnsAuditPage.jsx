@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { fmtINR, round2, toBaseTablets } from '../utils/pharmaMath';
+import { hasPerm } from '../utils/permissions';
 
 export default function ReturnsAuditPage({
   db,
@@ -11,7 +12,8 @@ export default function ReturnsAuditPage({
   onSubmitBlindAudit,
   onToast
 }) {
-  const isAdmin = user.role === 'ADMIN' || user.role === 'SUPERADMIN';
+  const isSuper = user.role === 'SUPERADMIN';
+  const isAdmin = !isSuper && hasPerm(user, 'approve_requests');
   const [subTab, setSubTab] = useState('returns'); // 'returns' | 'cancel' | 'audit'
 
   // Sales Return State
@@ -363,7 +365,7 @@ export default function ReturnsAuditPage({
                               </>
                             ) : (
                               <>
-                                <td data-label="System Base" className="num">{isAdmin ? line.system_base : 'Hidden'}</td>
+                                <td data-label="System Base" className="num">{isSuper || isAdmin ? line.system_base : 'Hidden'}</td>
                                 <td data-label="Counted" className="num cell-title">{line.counted_base}</td>
                                 <td data-label="Variance" className={`num ${line.diff_base < 0 ? 'text-danger' : 'text-ok'}`} style={{ fontWeight: 700 }}>
                                   {line.diff_base > 0 ? `+${line.diff_base}` : line.diff_base}

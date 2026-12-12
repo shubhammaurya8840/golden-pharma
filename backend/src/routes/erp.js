@@ -6,12 +6,14 @@ import {
   nowStamp,
   requireAuth,
   requirePanel,
+  requirePermission,
   requireRole,
   sanitizeBatchForUser,
   signToken,
   verifyPassword,
   writeAuditAndNotify
 } from '../security.js';
+import { hasPerm, resolvePermissions } from '../permissions.js';
 import { deductStockTx } from './inventory.js';
 import { TODAY, addDays, getBatchTotalBase, isDLExpired, round2, tabsPerCarton } from '../utils/pharmaMath.js';
 
@@ -60,23 +62,12 @@ erpRouter.post('/auth/login', async (req, res, next) => {
       role: u.role,
       panel_scope: u.panel_scope,
       name: u.name,
-      title: u.title
+      title: u.title,
+      permissions: resolvePermissions(u)
     };
     const token = signToken(userObj);
 
-    await withTx(async client => {
-      await writeAuditAndNotify(client, {
-        user: userObj,
-        channel: userObj.panel_scope === 'RETAIL' ? 'RETAIL' : 'WHOLESALE',
-        action_type: 'USER_LOGIN',
-        entity_type: 'User',
-        entity_id: u.id,
-        severity: 'INFO',
-        before_state: username,
-        after_state: `Signed in (${u.role})`
-      });
-    });
-
+    // Deliberately do NOT log USER_LOGIN/USER_LOGOUT into audit_logs
     res.json({ token, user: userObj });
   } catch (err) {
     next(err);
@@ -94,6 +85,9 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
     const user = req.user;
     const isSuper = user.role === 'SUPERADMIN';
     const isAdminOrSuper = user.role === 'ADMIN' || isSuper;
+    const canSeePurchases = isSuper || hasPerm(user, 'create_purchase') || hasPerm(user, 'view_purchase_cost');
+    const canSeeParties = isSuper || hasPerm(user, 'manage_parties');
+    const canManageUsers = isSuper || hasPerm(user, 'manage_users');
     const channel = user.panel_scope === 'RETAIL' ? 'RETAIL' : 'WHOLESALE';
 
     const [
@@ -119,11 +113,11 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
       query('SELECT id, name FROM medicine_categories ORDER BY name ASC'),
       query('SELECT * FROM medicines WHERE is_active = TRUE ORDER BY name ASC'),
       query('SELECT * FROM batches ORDER BY expiry_date ASC'),
-      isSuper
-        ? query('SELECT * FROM parties ORDER BY name ASC')
-        : isAdminOrSuper
-          ? query('SELECT * FROM parties WHERE panel_scope = $1 ORDER BY name ASC', [channel])
-          : query("SELECT * FROM parties WHERE panel_scope = $1 AND type = 'Customer' ORDER BY name ASC", [channel]),
+      isSuper || canSeeParties
+        ? (isSuper
+            ? query('SELECT * FROM parties ORDER BY name ASC')
+            : query('SELECT * FROM parties WHERE panel_scope = $1 ORDER BY name ASC', [channel]))
+        : query("SELECT * FROM parties WHERE panel_scope = $1 AND type = 'Customer' ORDER BY name ASC", [channel]),
       isSuper
         ? query('SELECT * FROM sales_invoices ORDER BY created_at DESC, id DESC')
         : query('SELECT * FROM sales_invoices WHERE channel = $1 ORDER BY created_at DESC, id DESC', [channel]),
@@ -137,17 +131,17 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
       isAdminOrSuper
         ? query('SELECT * FROM stock_ledger ORDER BY created_at DESC LIMIT 200')
         : query('SELECT * FROM stock_ledger WHERE channel = $1 ORDER BY created_at DESC LIMIT 200', [channel]),
-      isSuper
-        ? query('SELECT * FROM party_ledger ORDER BY created_at ASC, id ASC')
-        : isAdminOrSuper
-          ? query('SELECT * FROM party_ledger WHERE panel_scope = $1 ORDER BY created_at ASC, id ASC', [channel])
-          : query(
-              `SELECT pl.* FROM party_ledger pl
-               JOIN parties p ON p.id = pl.party_id
-               WHERE pl.panel_scope = $1 AND p.type = 'Customer'
-               ORDER BY pl.created_at ASC, pl.id ASC`,
-              [channel]
-            ),
+      isSuper || canSeeParties
+        ? (isSuper
+            ? query('SELECT * FROM party_ledger ORDER BY created_at ASC, id ASC')
+            : query('SELECT * FROM party_ledger WHERE panel_scope = $1 ORDER BY created_at ASC, id ASC', [channel]))
+        : query(
+            `SELECT pl.* FROM party_ledger pl
+             JOIN parties p ON p.id = pl.party_id
+             WHERE pl.panel_scope = $1 AND p.type = 'Customer'
+             ORDER BY pl.created_at ASC, pl.id ASC`,
+            [channel]
+          ),
       query(
         `SELECT * FROM notifications
          WHERE target_roles @> $1::jsonb
@@ -159,10 +153,11 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
 
     let purchases = [];
     let pending_pos = [];
-    let audit_logs = [];
+    // Stealth logging: audit_logs are NEVER returned in /state (only via /superadmin/oversight for SUPERADMIN)
+    const audit_logs = [];
     let users = [];
 
-    if (isAdminOrSuper && (isSuper || user.panel_scope !== 'RETAIL')) {
+    if (canSeePurchases && (isSuper || user.panel_scope !== 'RETAIL')) {
       const [purRes, purItemRes, poRes] = await Promise.all([
         query('SELECT * FROM purchases ORDER BY created_at DESC, id DESC'),
         query('SELECT * FROM purchase_items ORDER BY id ASC'),
@@ -194,16 +189,13 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
         rate_per_strip: Number(po.rate_per_strip),
         gst_rate: Number(po.gst_rate)
       }));
+    }
 
-      const logRes = isSuper
-        ? await query('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 250')
-        : await query('SELECT * FROM audit_logs WHERE channel = $1 ORDER BY created_at DESC LIMIT 150', [channel]);
-      audit_logs = logRes.rows;
-
+    if (canManageUsers) {
       const uRes = isSuper
-        ? await query('SELECT id, username, role, panel_scope, name, title, is_active, created_at FROM users ORDER BY id ASC')
+        ? await query('SELECT id, username, role, panel_scope, name, title, is_active, permissions, created_at FROM users ORDER BY id ASC')
         : await query("SELECT id, username, role, panel_scope, name, title, is_active, created_at FROM users WHERE role = 'OPERATOR' ORDER BY id ASC");
-      users = uRes.rows;
+      users = uRes.rows.map(u => (isSuper ? { ...u, permissions: resolvePermissions(u) } : u));
     }
 
     const invItemsMap = new Map();
@@ -226,7 +218,7 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
       list.push({
         ...l,
         // Never leak expected system_base to OPERATOR
-        system_base: isAdminOrSuper ? Number(l.system_base) : null,
+        system_base: isSuper || hasPerm(user, 'approve_requests') ? Number(l.system_base) : null,
         counted_base: l.counted_base === null ? null : Number(l.counted_base),
         diff_base: l.diff_base === null ? null : Number(l.diff_base),
         loss_value: Number(l.loss_value || 0)
@@ -254,6 +246,15 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
       : null;
 
     res.json({
+      user: {
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        panel_scope: user.panel_scope,
+        name: user.name,
+        title: user.title,
+        permissions: user.permissions
+      },
       shop,
       categories: catRes.rows,
       medicines: medRes.rows.map(m => ({
@@ -328,7 +329,7 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
 });
 
 // POST /api/v1/sales — Create Wholesale (or Retail) Sales Bill with ACID Inventory Deduction
-erpRouter.post('/sales', requireAuth, async (req, res, next) => {
+erpRouter.post('/sales', requireAuth, requirePermission('create_sales'), async (req, res, next) => {
   try {
     const p = req.body || {};
     const shopId = p.shop_id || 'SHOP-1';
@@ -497,7 +498,7 @@ erpRouter.post('/sales', requireAuth, async (req, res, next) => {
 });
 
 // POST /api/v1/sales/:id/reminder
-erpRouter.post('/sales/:id/reminder', requireAuth, async (req, res, next) => {
+erpRouter.post('/sales/:id/reminder', requireAuth, requirePermission('manage_parties'), async (req, res, next) => {
   try {
     await withTx(async client => {
       const r = await client.query(
@@ -521,11 +522,11 @@ erpRouter.post('/sales/:id/reminder', requireAuth, async (req, res, next) => {
   }
 });
 
-// POST /api/v1/purchases — Supplier Purchase Inward (Admin / SuperAdmin, Wholesale only)
+// POST /api/v1/purchases — Supplier Purchase Inward
 erpRouter.post(
   '/purchases',
   requireAuth,
-  requireRole('ADMIN', 'SUPERADMIN'),
+  requirePermission('create_purchase'),
   requirePanel('WHOLESALE', 'ALL'),
   async (req, res, next) => {
     try {
@@ -704,7 +705,7 @@ erpRouter.post(
 erpRouter.post(
   '/pending-pos/:id/receive',
   requireAuth,
-  requireRole('ADMIN', 'SUPERADMIN'),
+  requirePermission('create_purchase'),
   requirePanel('WHOLESALE', 'ALL'),
   async (req, res, next) => {
     try {
@@ -799,7 +800,7 @@ erpRouter.post(
 );
 
 // POST /api/v1/returns — Original-Rate Sales Return into Quarantine
-erpRouter.post('/returns', requireAuth, async (req, res, next) => {
+erpRouter.post('/returns', requireAuth, requirePermission('edit_delete_sales'), async (req, res, next) => {
   try {
     const p = req.body || {};
     const qtyBase = Math.max(0, Math.floor(Number(p.qty_base) || 0));
@@ -869,7 +870,7 @@ erpRouter.post('/returns', requireAuth, async (req, res, next) => {
         after_state: `${retId}: +${qtyBase} base -> Quarantine (${qrnId})`,
         after_json: { retId, qrnId, qtyBase, creditAmount },
         notify: {
-          target_roles: ['SUPERADMIN', 'ADMIN'],
+          target_roles: ['ADMIN'],
           title: 'Quarantine Inspection Pending',
           message: `${req.user.name} logged return ${retId} (${line.medicine_name}, ${qtyBase} base) into Quarantine.`,
           type: 'ALERT',
@@ -886,8 +887,8 @@ erpRouter.post('/returns', requireAuth, async (req, res, next) => {
   }
 });
 
-// POST /api/v1/quarantine/:id/inspect (Admin / SuperAdmin — notifies BOTH Admin & Operator)
-erpRouter.post('/quarantine/:id/inspect', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+// POST /api/v1/quarantine/:id/inspect (Admin / permitted staff only — notifies BOTH Admin & Operator)
+erpRouter.post('/quarantine/:id/inspect', requireAuth, requirePermission('approve_requests'), async (req, res, next) => {
   try {
     const approve = Boolean(req.body?.approve);
     await withTx(async client => {
@@ -936,7 +937,7 @@ erpRouter.post('/quarantine/:id/inspect', requireAuth, requireRole('ADMIN', 'SUP
         before_json: { status: 'QUARANTINE', qty_base: q.qty_base },
         after_json: { status: nextStatus },
         notify: {
-          target_roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'],
+          target_roles: ['ADMIN', 'OPERATOR'],
           title: approve ? 'Quarantine Approved' : 'Quarantine Scrapped',
           message: `${q.return_id} (${q.medicine_name}, ${q.qty_base} base) ${approve ? 'approved back to stock' : 'marked as scrap'} by ${req.user.name}.`,
           type: 'APPROVAL',
@@ -951,7 +952,7 @@ erpRouter.post('/quarantine/:id/inspect', requireAuth, requireRole('ADMIN', 'SUP
 });
 
 // POST /api/v1/cancel-requests — Strict Anti-Duplicate Cancel/Reversal Request
-erpRouter.post('/cancel-requests', requireAuth, async (req, res, next) => {
+erpRouter.post('/cancel-requests', requireAuth, requirePermission('edit_delete_sales'), async (req, res, next) => {
   try {
     const docId = String(req.body?.doc_id || '').trim();
     const reason = String(req.body?.reason || '').trim();
@@ -998,7 +999,7 @@ erpRouter.post('/cancel-requests', requireAuth, async (req, res, next) => {
         after_state: `${id} (Pending Admin)`,
         after_json: { id, doc_id: docId, reason },
         notify: {
-          target_roles: ['SUPERADMIN', 'ADMIN'],
+          target_roles: ['ADMIN'],
           title: 'New Invoice Cancel Request',
           message: `${req.user.name} requested cancellation of ${docId} (${reason}).`,
           type: 'ALERT',
@@ -1018,8 +1019,8 @@ erpRouter.post('/cancel-requests', requireAuth, async (req, res, next) => {
   }
 });
 
-// POST /api/v1/cancel-requests/:id/review — Admin / SuperAdmin Approve or Reject (Notifies BOTH!)
-erpRouter.post('/cancel-requests/:id/review', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+// POST /api/v1/cancel-requests/:id/review — Admin Approve or Reject (Notifies BOTH!)
+erpRouter.post('/cancel-requests/:id/review', requireAuth, requirePermission('approve_requests'), async (req, res, next) => {
   try {
     const approve = Boolean(req.body?.approve);
     await withTx(async client => {
@@ -1084,7 +1085,7 @@ erpRouter.post('/cancel-requests/:id/review', requireAuth, requireRole('ADMIN', 
         before_json: { cr_id: cr.id, doc_id: cr.doc_id, status: 'PENDING' },
         after_json: { cr_id: cr.id, doc_id: cr.doc_id, status: nextStatus },
         notify: {
-          target_roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'],
+          target_roles: ['ADMIN', 'OPERATOR'],
           title: approve ? 'Invoice Reversal Approved' : 'Invoice Reversal Rejected',
           message: `Request ${cr.id} for ${cr.doc_id} was ${approve ? 'APPROVED & stock restored' : 'REJECTED'} by ${req.user.name} (${req.user.title}).`,
           type: 'APPROVAL',
@@ -1099,8 +1100,8 @@ erpRouter.post('/cancel-requests/:id/review', requireAuth, requireRole('ADMIN', 
   }
 });
 
-// POST /api/v1/audits — Trigger Surprise Blind Audit (Admin / SuperAdmin)
-erpRouter.post('/audits', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+// POST /api/v1/audits — Trigger Surprise Blind Audit
+erpRouter.post('/audits', requireAuth, requirePermission('approve_requests'), async (req, res, next) => {
   try {
     const rackId = String(req.body?.rack_id || '').trim().toUpperCase();
     const shopId = req.body?.shop_id || 'SHOP-1';
@@ -1144,7 +1145,7 @@ erpRouter.post('/audits', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async
         before_state: rackId,
         after_state: `${id} Opened (${active.length} batch lines)`,
         notify: {
-          target_roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'],
+          target_roles: ['ADMIN', 'OPERATOR'],
           title: 'Rack Stock Audit Opened',
           message: `Blind Stock Audit ${id} opened on ${rackId} by ${req.user.name}. Please submit physical count.`,
           type: 'ALERT',
@@ -1162,7 +1163,7 @@ erpRouter.post('/audits', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async
 });
 
 // POST /api/v1/audits/:id/submit — Submit Physical Blind Count
-erpRouter.post('/audits/:id/submit', requireAuth, async (req, res, next) => {
+erpRouter.post('/audits/:id/submit', requireAuth, requirePermission('view_inventory'), async (req, res, next) => {
   try {
     const countedRows = Array.isArray(req.body?.counted_rows) ? req.body.counted_rows : [];
     const totalLoss = await withTx(async client => {
@@ -1208,7 +1209,7 @@ erpRouter.post('/audits/:id/submit', requireAuth, async (req, res, next) => {
         after_state: lossSum > 0 ? `Shortage Loss ₹${lossSum.toFixed(2)}` : '100% Matched',
         after_json: { audit_id: aud.id, rack_id: aud.rack_id, total_loss_value: lossSum },
         notify: {
-          target_roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'],
+          target_roles: ['ADMIN', 'OPERATOR'],
           title: lossSum > 0 ? 'Audit Shortage Detected' : 'Stock Audit Completed',
           message: lossSum > 0
             ? `Audit ${aud.id} (${aud.rack_id}) reported shortage loss of ₹${lossSum.toFixed(2)} (Submitted by ${req.user.name}).`
@@ -1227,8 +1228,8 @@ erpRouter.post('/audits/:id/submit', requireAuth, async (req, res, next) => {
   }
 });
 
-// POST /api/v1/day-closings — Day-End Cash/UPI Tally (Blocks duplicate once RECONCILED or MISMATCHED)
-erpRouter.post('/day-closings', requireAuth, async (req, res, next) => {
+// POST /api/v1/day-closings — Day-End Cash/UPI Tally (Never auto-approves; ALWAYS waits for Admin approval)
+erpRouter.post('/day-closings', requireAuth, requirePermission('submit_eod'), async (req, res, next) => {
   try {
     const shopId = req.body?.shop_id || 'SHOP-1';
     const targetDate = String(req.body?.business_date || TODAY);
@@ -1242,15 +1243,15 @@ erpRouter.post('/day-closings', requireAuth, async (req, res, next) => {
         [shopId, targetDate]
       );
       const existing = existingRes.rows[0];
-      if (existing && existing.status === 'RECONCILED') {
+      if (existing && existing.status === 'PENDING') {
         throw Object.assign(
-          new Error(`Day-End Tally for ${targetDate} is already APPROVED & RECONCILED. Duplicate submission is blocked.`),
+          new Error(`Day-End Tally for ${targetDate} is already submitted and waiting for Admin approval. Duplicate request blocked.`),
           { status: 409 }
         );
       }
       if (existing && existing.status === 'MISMATCHED') {
         throw Object.assign(
-          new Error(`Day-End Tally for ${targetDate} has a mismatch lock awaiting Admin unlock.`),
+          new Error(`Day-End Tally for ${targetDate} has a mismatch lock awaiting Admin approval.`),
           { status: 409 }
         );
       }
@@ -1268,38 +1269,48 @@ erpRouter.post('/day-closings', requireAuth, async (req, res, next) => {
         if (r.mode === 'Cash') sysCash = Math.max(0, round2(Number(r.net)));
         if (r.mode === 'UPI') sysUpi = Math.max(0, round2(Number(r.net)));
       }
-      if (existing && existing.status === 'PENDING') {
-        sysCash = Number(existing.expected_cash);
-        sysUpi = Number(existing.expected_upi);
+
+      // Block duplicate re-entry after Admin approval unless new collections occurred after that approval
+      if (
+        existing &&
+        existing.status === 'RECONCILED' &&
+        Math.abs(sysCash - Number(existing.expected_cash)) < 0.01 &&
+        Math.abs(sysUpi - Number(existing.expected_upi)) < 0.01
+      ) {
+        throw Object.assign(
+          new Error(`Day-End Tally for ${targetDate} is already approved by Admin. Duplicate submission is blocked.`),
+          { status: 409 }
+        );
       }
 
       const match = Math.abs(sysCash - actualCash) < 0.01 && Math.abs(sysUpi - actualUpi) < 0.01;
-      const status = match ? 'RECONCILED' : 'MISMATCHED';
-      const finalNote = note || (match ? 'Tallied 100%' : 'Cash/UPI variance detected');
+      // Even when 100% matched, Admin MUST approve Day-End Tally (never auto-reconcile)
+      const status = match ? 'PENDING' : 'MISMATCHED';
+      const finalNote = note || (match ? 'Matched 100% — Awaiting Admin Approval' : 'Cash/UPI variance detected');
 
       let savedId;
       if (existing) {
         await client.query(
           `UPDATE day_closings
            SET expected_cash = $1, expected_upi = $2, actual_cash = $3, actual_upi = $4,
-               status = $5, closed_by = $6, reviewed_by = $7, note = $8, updated_at = NOW()
-           WHERE id = $9`,
-          [sysCash, sysUpi, actualCash, actualUpi, status, req.user.id, match ? req.user.id : null, finalNote, existing.id]
+               status = $5, closed_by = $6, reviewed_by = NULL, note = $7, updated_at = NOW()
+           WHERE id = $8`,
+          [sysCash, sysUpi, actualCash, actualUpi, status, req.user.id, finalNote, existing.id]
         );
         savedId = existing.id;
       } else {
         savedId = `DC-${Date.now()}`;
         await client.query(
           `INSERT INTO day_closings (id, shop_id, business_date, expected_cash, expected_upi, actual_cash, actual_upi, status, closed_by, reviewed_by, note)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-          [savedId, shopId, targetDate, sysCash, sysUpi, actualCash, actualUpi, status, req.user.id, match ? req.user.id : null, finalNote]
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10)`,
+          [savedId, shopId, targetDate, sysCash, sysUpi, actualCash, actualUpi, status, req.user.id, finalNote]
         );
       }
 
       await writeAuditAndNotify(client, {
         user: req.user,
         shop_id: shopId,
-        action_type: match ? 'DAY_END_RECONCILED' : 'DAY_END_MISMATCH_LOCK',
+        action_type: match ? 'DAY_END_SUBMITTED' : 'DAY_END_MISMATCH_LOCK',
         entity_type: 'DayClosing',
         entity_id: targetDate,
         severity: match ? 'INFO' : 'CRITICAL',
@@ -1307,12 +1318,12 @@ erpRouter.post('/day-closings', requireAuth, async (req, res, next) => {
         after_state: `${status} (Actual Cash ₹${actualCash}, UPI ₹${actualUpi})`,
         after_json: { business_date: targetDate, status, sysCash, sysUpi, actualCash, actualUpi },
         notify: {
-          target_roles: match ? ['SUPERADMIN', 'ADMIN', 'OPERATOR'] : ['SUPERADMIN', 'ADMIN'],
-          title: match ? 'EOD Approved & Reconciled' : 'EOD Mismatch — Billing Locked',
+          target_roles: ['ADMIN'],
+          title: match ? 'EOD Pending Admin Approval' : 'EOD Mismatch — Billing Locked',
           message: match
-            ? `Day-End Tally for ${targetDate} matched 100% and is approved (${req.user.name}).`
-            : `Cash/UPI mismatch on ${targetDate} by ${req.user.name}: Expected ₹${sysCash}/${sysUpi}, Declared ₹${actualCash}/${actualUpi}. Billing locked until Admin unlock.`,
-          type: match ? 'EOD' : 'SECURITY',
+            ? `${req.user.name} submitted Day-End Tally for ${targetDate} (Cash ₹${actualCash}, UPI ₹${actualUpi}). Please review & approve.`
+            : `Cash/UPI mismatch on ${targetDate} by ${req.user.name}: Expected ₹${sysCash}/${sysUpi}, Declared ₹${actualCash}/${actualUpi}. Billing locked until Admin review.`,
+          type: match ? 'ALERT' : 'SECURITY',
           ref_doc: savedId
         }
       });
@@ -1326,37 +1337,49 @@ erpRouter.post('/day-closings', requireAuth, async (req, res, next) => {
   }
 });
 
-// POST /api/v1/day-closings/:id/unlock — Admin / SuperAdmin Unlock Mismatch (Notifies BOTH Admin & Operator!)
-erpRouter.post('/day-closings/:id/unlock', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+// POST /api/v1/day-closings/:id/review (and /unlock alias) — Admin Approve or Send Back for Re-entry (Notifies BOTH!)
+async function handleClosingReview(req, res, next) {
   try {
+    const decision = String(req.body?.decision || 'APPROVE').toUpperCase();
+    const isReject = decision === 'REJECT';
     await withTx(async client => {
       const dcRes = await client.query('SELECT * FROM day_closings WHERE id = $1 FOR UPDATE', [req.params.id]);
       const dc = dcRes.rows[0];
       if (!dc) throw Object.assign(new Error('Day closing record not found.'), { status: 404 });
-      if (dc.status === 'RECONCILED') {
-        throw Object.assign(new Error('This Day-End closing is already unlocked & reconciled.'), { status: 409 });
+      if (!isReject && dc.status === 'RECONCILED') {
+        throw Object.assign(new Error('This Day-End closing is already approved.'), { status: 409 });
+      }
+      if (isReject && dc.status === 'REJECTED') {
+        throw Object.assign(new Error('Already returned to Operator for re-entry.'), { status: 409 });
       }
 
+      const nextStatus = isReject ? 'REJECTED' : 'RECONCILED';
+      const nextNote = isReject
+        ? `Returned by Admin (${req.user.name}) for Operator re-entry`
+        : `${dc.note || 'Tally'} — Approved by ${req.user.name}`;
+
       await client.query(
-        "UPDATE day_closings SET status = 'RECONCILED', reviewed_by = $1, note = $2, updated_at = NOW() WHERE id = $3",
-        [req.user.id, `${dc.note || 'Variance'} (Approved & Unlocked by ${req.user.name})`, dc.id]
+        'UPDATE day_closings SET status = $1, reviewed_by = $2, note = $3, updated_at = NOW() WHERE id = $4',
+        [nextStatus, req.user.id, nextNote, dc.id]
       );
 
       await writeAuditAndNotify(client, {
         user: req.user,
         shop_id: dc.shop_id,
-        action_type: 'DAY_END_ADMIN_UNLOCK',
+        action_type: isReject ? 'DAY_END_RETURNED_FOR_REENTRY' : 'DAY_END_ADMIN_APPROVED',
         entity_type: 'DayClosing',
         entity_id: dc.business_date,
-        severity: 'CRITICAL',
-        before_state: `${dc.business_date} (MISMATCHED)`,
-        after_state: `RECONCILED & Unlocked by ${req.user.name}`,
+        severity: dc.status === 'MISMATCHED' || isReject ? 'CRITICAL' : 'WARN',
+        before_state: `${dc.business_date} (${dc.status})`,
+        after_state: `${nextStatus} by ${req.user.name}`,
         before_json: { status: dc.status, expected_cash: dc.expected_cash, actual_cash: dc.actual_cash },
-        after_json: { status: 'RECONCILED', reviewed_by: req.user.id },
+        after_json: { status: nextStatus, reviewed_by: req.user.id },
         notify: {
-          target_roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'],
-          title: 'EOD Approved & Unlocked',
-          message: `Day-End Closing (${dc.business_date}) was approved and unlocked by ${req.user.name} (${req.user.title}). Billing is now active.`,
+          target_roles: ['ADMIN', 'OPERATOR'],
+          title: isReject ? 'EOD Returned for Re-Entry' : 'EOD Approved by Admin',
+          message: isReject
+            ? `Admin (${req.user.name}) returned Day-End Closing (${dc.business_date}) so Operator can re-enter the physical count.`
+            : `Day-End Closing (${dc.business_date}) for Cash ₹${dc.actual_cash ?? 0} & UPI ₹${dc.actual_upi ?? 0} was approved by ${req.user.name}.`,
           type: 'EOD',
           ref_doc: dc.id
         }
@@ -1367,10 +1390,13 @@ erpRouter.post('/day-closings/:id/unlock', requireAuth, requireRole('ADMIN', 'SU
   } catch (err) {
     next(err);
   }
-});
+}
 
-// POST /api/v1/parties & PUT /api/v1/parties/:id (Admin / SuperAdmin)
-erpRouter.post('/parties', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+erpRouter.post('/day-closings/:id/review', requireAuth, requirePermission('approve_requests'), handleClosingReview);
+erpRouter.post('/day-closings/:id/unlock', requireAuth, requirePermission('approve_requests'), handleClosingReview);
+
+// POST /api/v1/parties & PUT /api/v1/parties/:id (Permitted non-SuperAdmin staff)
+erpRouter.post('/parties', requireAuth, requirePermission('manage_parties'), async (req, res, next) => {
   try {
     const p = req.body || {};
     const name = String(p.name || '').trim();
@@ -1406,7 +1432,7 @@ erpRouter.post('/parties', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), asyn
   }
 });
 
-erpRouter.put('/parties/:id', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+erpRouter.put('/parties/:id', requireAuth, requirePermission('manage_parties'), async (req, res, next) => {
   try {
     const p = req.body || {};
     await withTx(async client => {
@@ -1443,8 +1469,8 @@ erpRouter.put('/parties/:id', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), a
   }
 });
 
-// POST /api/v1/payments (Admin / SuperAdmin)
-erpRouter.post('/payments', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+// POST /api/v1/payments (Permitted non-SuperAdmin staff)
+erpRouter.post('/payments', requireAuth, requirePermission('manage_parties'), async (req, res, next) => {
   try {
     const p = req.body || {};
     const amt = round2(Number(p.amount) || 0);
@@ -1488,20 +1514,30 @@ erpRouter.post('/payments', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), asy
   }
 });
 
-// User & Role Management (Admin manages Operators; SuperAdmin manages all roles & panels)
-erpRouter.get('/users', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+// User, Profile & Granular Permissions Management
+// SuperAdmin sees ALL users, edits profile/name/username/password & controls all permissions.
+// Admin (only if manage_users enabled) sees & manages Operators only.
+erpRouter.get('/users', requireAuth, async (req, res, next) => {
   try {
-    const r = req.user.role === 'SUPERADMIN'
-      ? await query('SELECT id, username, role, panel_scope, name, title, is_active, created_at FROM users ORDER BY id ASC')
+    const isSuper = req.user.role === 'SUPERADMIN';
+    if (!isSuper && !hasPerm(req.user, 'manage_users')) {
+      return res.status(403).json({ error: 'Access denied: user management permission required.' });
+    }
+    const r = isSuper
+      ? await query('SELECT id, username, role, panel_scope, name, title, is_active, permissions, created_at FROM users ORDER BY id ASC')
       : await query("SELECT id, username, role, panel_scope, name, title, is_active, created_at FROM users WHERE role = 'OPERATOR' ORDER BY id ASC");
-    res.json({ users: r.rows });
+    res.json({ users: r.rows.map(u => (isSuper ? { ...u, permissions: resolvePermissions(u) } : u)) });
   } catch (err) {
     next(err);
   }
 });
 
-erpRouter.post('/users', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+erpRouter.post('/users', requireAuth, async (req, res, next) => {
   try {
+    const isSuper = req.user.role === 'SUPERADMIN';
+    if (!isSuper && !hasPerm(req.user, 'manage_users')) {
+      return res.status(403).json({ error: 'Access denied: user management permission required.' });
+    }
     const p = req.body || {};
     const username = String(p.username || '').trim().toLowerCase();
     const password = String(p.password || '').trim();
@@ -1515,18 +1551,22 @@ erpRouter.post('/users', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async 
     if (!['ADMIN', 'OPERATOR'].includes(role)) {
       return res.status(400).json({ error: 'Role must be ADMIN or OPERATOR.' });
     }
-    if (req.user.role !== 'SUPERADMIN' && role !== 'OPERATOR') {
-      return res.status(403).json({ error: 'Only Super Admin can create Admin users.' });
+    if (!isSuper && role !== 'OPERATOR') {
+      return res.status(403).json({ error: 'Only authorized owners can create Admin accounts.' });
     }
+
+    const perms = isSuper && p.permissions && typeof p.permissions === 'object'
+      ? resolvePermissions({ role, permissions: p.permissions })
+      : resolvePermissions({ role });
 
     const user = await withTx(async client => {
       const id = `USR-${Date.now().toString().slice(-5)}`;
-      const title = role === 'ADMIN' ? 'Admin' : scope === 'RETAIL' ? 'Retail Staff' : 'Sales Manager';
+      const title = String(p.title || (role === 'ADMIN' ? 'Admin' : scope === 'RETAIL' ? 'Retail Staff' : 'Sales Manager')).trim();
       const ins = await client.query(
-        `INSERT INTO users (id, username, password_hash, role, panel_scope, name, title, is_active)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,TRUE)
-         RETURNING id, username, role, panel_scope, name, title, is_active`,
-        [id, username, hashPassword(password), role, scope, name, title]
+        `INSERT INTO users (id, username, password_hash, role, panel_scope, name, title, is_active, permissions)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,TRUE,$8::jsonb)
+         RETURNING id, username, role, panel_scope, name, title, is_active, permissions`,
+        [id, username, hashPassword(password), role, scope, name, title, JSON.stringify(perms)]
       );
       await writeAuditAndNotify(client, {
         user: req.user,
@@ -1547,26 +1587,42 @@ erpRouter.post('/users', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async 
   }
 });
 
-erpRouter.put('/users/:id', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+erpRouter.put('/users/:id', requireAuth, async (req, res, next) => {
   try {
+    const isSuper = req.user.role === 'SUPERADMIN';
+    if (!isSuper && !hasPerm(req.user, 'manage_users')) {
+      return res.status(403).json({ error: 'Access denied: user management permission required.' });
+    }
     const p = req.body || {};
     const updated = await withTx(async client => {
       const curRes = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [req.params.id]);
       const cur = curRes.rows[0];
       if (!cur) throw Object.assign(new Error('User not found.'), { status: 404 });
-      if (cur.role === 'SUPERADMIN' && req.user.role !== 'SUPERADMIN') {
+      if (cur.role === 'SUPERADMIN' && !isSuper) {
         throw Object.assign(new Error('Access denied.'), { status: 403 });
       }
-      if (req.user.role !== 'SUPERADMIN' && cur.role !== 'OPERATOR') {
-        throw Object.assign(new Error('Admins can only modify Operator accounts.'), { status: 403 });
+      if (!isSuper && cur.role !== 'OPERATOR') {
+        throw Object.assign(new Error('You can only modify Operator accounts.'), { status: 403 });
       }
-      const nextActive = typeof p.is_active === 'boolean' ? p.is_active : cur.is_active;
+
+      const nextName = String(p.name ?? cur.name).trim() || cur.name;
+      const nextTitle = isSuper ? (String(p.title ?? cur.title).trim() || cur.title) : cur.title;
+      const nextUsername = isSuper && p.username ? String(p.username).trim().toLowerCase() : cur.username;
+      const nextScope = isSuper && p.panel_scope ? String(p.panel_scope).toUpperCase() : cur.panel_scope;
+      const nextActive = typeof p.is_active === 'boolean'
+        ? (cur.id === req.user.id ? true : p.is_active)
+        : cur.is_active;
       const nextPwHash = p.password ? hashPassword(String(p.password)) : cur.password_hash;
+      const nextPerms = isSuper && p.permissions && typeof p.permissions === 'object'
+        ? resolvePermissions({ role: cur.role, permissions: p.permissions })
+        : resolvePermissions(cur);
+
       const upd = await client.query(
-        `UPDATE users SET is_active = $1, password_hash = $2, name = $3
-         WHERE id = $4
-         RETURNING id, username, role, panel_scope, name, title, is_active`,
-        [nextActive, nextPwHash, String(p.name || cur.name).trim(), cur.id]
+        `UPDATE users
+         SET is_active = $1, password_hash = $2, name = $3, title = $4, username = $5, panel_scope = $6, permissions = $7::jsonb
+         WHERE id = $8
+         RETURNING id, username, role, panel_scope, name, title, is_active, permissions`,
+        [nextActive, nextPwHash, nextName, nextTitle, nextUsername, nextScope, JSON.stringify(nextPerms), cur.id]
       );
       await writeAuditAndNotify(client, {
         user: req.user,
@@ -1574,15 +1630,16 @@ erpRouter.put('/users/:id', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), asy
         entity_type: 'User',
         entity_id: cur.id,
         severity: 'CRITICAL',
-        before_state: `${cur.username} (active=${cur.is_active})`,
-        after_state: `${cur.username} (active=${nextActive}${p.password ? ', password reset' : ''})`,
-        before_json: { id: cur.id, is_active: cur.is_active },
-        after_json: { id: cur.id, is_active: nextActive, password_changed: Boolean(p.password) }
+        before_state: `${cur.name} (@${cur.username}, active=${cur.is_active})`,
+        after_state: `${nextName} (@${nextUsername}, active=${nextActive}${p.password ? ', password reset' : ''})`,
+        before_json: { id: cur.id, name: cur.name, username: cur.username, title: cur.title, is_active: cur.is_active, permissions: resolvePermissions(cur) },
+        after_json: { id: cur.id, name: nextName, username: nextUsername, title: nextTitle, is_active: nextActive, permissions: nextPerms }
       });
       return upd.rows[0];
     });
     res.json({ user: updated });
   } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Username already exists.' });
     next(err);
   }
 });
@@ -1630,9 +1687,12 @@ erpRouter.post('/notifications/read-all', requireAuth, async (req, res, next) =>
   }
 });
 
-// GET /api/v1/reports — Sales, Purchase & GST HSN Summary Reports (Admin / SuperAdmin)
-erpRouter.get('/reports', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+// GET /api/v1/reports — Sales, Purchase & GST HSN Summary Reports
+erpRouter.get('/reports', requireAuth, async (req, res, next) => {
   try {
+    if (req.user.role !== 'SUPERADMIN' && !hasPerm(req.user, 'view_reports')) {
+      return res.status(403).json({ error: 'Access denied: reports permission is disabled.' });
+    }
     const from = String(req.query.from || '2000-01-01');
     const to = String(req.query.to || '2099-12-31');
     const [salesRes, purRes, hsnRes] = await Promise.all([
@@ -1700,15 +1760,16 @@ erpRouter.get('/reports', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async
   }
 });
 
-// GET /api/v1/superadmin/oversight — Immutable Activity, Before/After Edit Diffs & Anti-Theft Alerts
+// GET /api/v1/superadmin/oversight — Exclusive Stealth Activity Log (Excludes Login/Logout, SuperAdmin ONLY)
 erpRouter.get('/superadmin/oversight', requireAuth, requireRole('SUPERADMIN'), async (req, res, next) => {
   try {
     const [logsRes, summaryRes] = await Promise.all([
-      query('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 300'),
+      query("SELECT * FROM audit_logs WHERE action_type NOT IN ('USER_LOGIN', 'USER_LOGOUT') ORDER BY created_at DESC LIMIT 300"),
       query(
         `SELECT actor_id, actor_name, actor_role, COUNT(*)::int AS total_actions,
                 COUNT(*) FILTER (WHERE severity IN ('WARN', 'CRITICAL'))::int AS sensitive_edits
          FROM audit_logs
+         WHERE action_type NOT IN ('USER_LOGIN', 'USER_LOGOUT')
          GROUP BY actor_id, actor_name, actor_role
          ORDER BY sensitive_edits DESC, total_actions DESC`
       )

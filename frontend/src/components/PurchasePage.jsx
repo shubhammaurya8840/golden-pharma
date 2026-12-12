@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { TODAY, addDays, daysUntil, fmtINR, round2 } from '../utils/pharmaMath';
+import { hasPerm } from '../utils/permissions';
 
 export default function PurchasePage({
   db,
@@ -13,12 +14,12 @@ export default function PurchasePage({
   onOpenDoc,
   onToast
 }) {
-  if (user.role !== 'ADMIN' && user.role !== 'SUPERADMIN') {
+  if (user.role === 'SUPERADMIN' || !hasPerm(user, 'create_purchase')) {
     return (
       <div className="container">
         <div className="glass-panel panel-pad" style={{ maxWidth: 480, margin: '40px auto', textAlign: 'center' }}>
-          <h2 className="panel-title">Admin Access Required</h2>
-          <p className="muted" style={{ fontSize: 13 }}>Only Admin accounts can record supplier purchases, import CSV invoices, or close pending POs.</p>
+          <h2 className="panel-title">Purchase Access Restricted</h2>
+          <p className="muted" style={{ fontSize: 13 }}>Only authorized Admin / Purchase staff can record supplier purchases, import CSV invoices, or close pending POs.</p>
         </div>
       </div>
     );

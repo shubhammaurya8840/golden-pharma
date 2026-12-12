@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { TODAY, daysUntil, fmtINR, getBatchTotalBase, getExpiryStatus, isDLExpired, round2 } from '../utils/pharmaMath';
+import { hasPerm } from '../utils/permissions';
 
 export default function OverviewPage({
   db,
@@ -11,7 +12,8 @@ export default function OverviewPage({
   onOpenDoc,
   onOpenPayment
 }) {
-  const isAdmin = user.role === 'ADMIN' || user.role === 'SUPERADMIN';
+  const isSuper = user.role === 'SUPERADMIN';
+  const isAdmin = isSuper || hasPerm(user, 'view_purchase_cost');
   const [histMode, setHistMode] = useState('sales'); // 'sales' | 'purchases'
   const shopBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id);
   const shopInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id && i.status !== 'REVERSED');
