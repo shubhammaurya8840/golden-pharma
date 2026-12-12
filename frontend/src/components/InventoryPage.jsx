@@ -19,7 +19,8 @@ export default function InventoryPage({
   onClearExpired,
   onInspectQuarantine,
   onOpenAddMedicine,
-  onOpenEditMedicine
+  onOpenEditMedicine,
+  onOpenAddStock
 }) {
   const isSuper = user.role === 'SUPERADMIN';
   const canEditInv = !isSuper && hasPerm(user, 'edit_inventory');
@@ -222,7 +223,12 @@ export default function InventoryPage({
                     </td>
                     {canEditInv && (
                       <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
-                        <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenEditMedicine(m)}>Edit</button>
+                        <div style={{ display: 'inline-flex', gap: 6 }}>
+                          {onOpenAddStock && (
+                            <button type="button" className="btn btn-tint btn--xs" onClick={() => onOpenAddStock(m)}>+ Stock</button>
+                          )}
+                          <button type="button" className="btn btn-glass btn--xs" onClick={() => onOpenEditMedicine(m)}>Edit</button>
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -416,17 +422,31 @@ export default function InventoryPage({
                   >
                     Print
                   </button>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      className="btn btn-glass btn--xs"
-                      onClick={() => {
-                        setInspectMed(null);
-                        onOpenEditMedicine(med);
-                      }}
-                    >
-                      Edit Master
-                    </button>
+                  {canEditInv && (
+                    <>
+                      {onOpenAddStock && (
+                        <button
+                          type="button"
+                          className="btn btn-tint btn--xs"
+                          onClick={() => {
+                            setInspectMed(null);
+                            onOpenAddStock(med);
+                          }}
+                        >
+                          + Add Stock / Expiry
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-glass btn--xs"
+                        onClick={() => {
+                          setInspectMed(null);
+                          onOpenEditMedicine(med);
+                        }}
+                      >
+                        Edit Master
+                      </button>
+                    </>
                   )}
                   <button type="button" className="btn btn-glass btn--xs" onClick={() => setInspectMed(null)}>Close</button>
                 </div>

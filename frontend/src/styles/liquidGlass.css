@@ -275,7 +275,7 @@ button {
   box-shadow: var(--specular), var(--shadow-glass);
   border-radius: var(--r-xl);
   overflow: hidden;
-  z-index: 62;
+  z-index: 20;
 }
 
 .sidebar-head {
@@ -889,8 +889,8 @@ table.tbl {
 .backdrop {
   position: fixed;
   inset: 0;
-  z-index: 60;
-  background: rgba(15, 23, 42, 0.26);
+  z-index: 120;
+  background: rgba(15, 23, 42, 0.28);
   backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
@@ -937,7 +937,7 @@ table.tbl {
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 55;
+  z-index: 70;
   background: rgba(15, 23, 42, 0.22);
   backdrop-filter: blur(4px);
 }
@@ -949,7 +949,7 @@ table.tbl {
   bottom: 12px;
   width: calc(100% - 24px);
   max-width: 720px;
-  z-index: 58;
+  z-index: 95;
   display: flex;
   flex-direction: column;
   border-radius: var(--r-xl);
@@ -965,7 +965,7 @@ table.tbl {
   position: fixed;
   bottom: 18px;
   right: 18px;
-  z-index: 80;
+  z-index: 150;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1011,7 +1011,8 @@ table.tbl {
     top: 8px;
     left: 8px;
     bottom: 8px;
-    background: rgba(255, 255, 255, 0.88);
+    z-index: 75;
+    background: rgba(255, 255, 255, 0.92);
     transform: translateX(-115%);
     transition: transform 0.2s ease;
     z-index: 65;

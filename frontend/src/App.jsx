@@ -81,8 +81,9 @@ export default function App() {
   const [openDoc, setOpenDoc] = useState(null);
   const [notifOpen, setNotifOpen] = useState(false);
 
-  // Modals: Medicine / Party / Payment
+  // Modals: Medicine / Stock Batch / Party / Payment
   const [medModal, setMedModal] = useState(null);
+  const [stockModal, setStockModal] = useState(null);
   const [partyModal, setPartyModal] = useState(null);
   const [payModal, setPayModal] = useState(null);
 
@@ -400,15 +401,50 @@ export default function App() {
       ptr_per_strip: Number(f.ptr.value) || 0,
       min_base_qty: Math.max(0, Number(f.minBase.value) || 0)
     };
+    if (medModal.mode === 'add') {
+      payload.opening_batch_no = f.openingBatchNo?.value?.trim().toUpperCase() || '';
+      payload.expiry_date = f.expiryDate?.value || '';
+      payload.opening_cartons = Math.max(0, Number(f.openingCartons?.value) || 0);
+      payload.opening_strips = Math.max(0, Number(f.openingStrips?.value) || 0);
+      payload.purchase_rate_per_strip = Number(f.purchaseRate?.value) || round2(payload.ptr_per_strip * 0.85);
+    }
     try {
       if (medModal.mode === 'edit') {
         await apiRequest(`/inventory/medicines/${medModal.data.id}`, { method: 'PUT', body: JSON.stringify(payload) });
         toast(`Updated ${payload.name}.`, 'ok');
       } else {
         await apiRequest('/inventory/medicines', { method: 'POST', body: JSON.stringify(payload) });
-        toast(`Added ${payload.name} to Medicine Master.`, 'ok');
+        toast(
+          payload.opening_cartons > 0 || payload.opening_strips > 0
+            ? `Added ${payload.name} with opening batch & expiry.`
+            : `Added ${payload.name} to Medicine Master.`,
+          'ok'
+        );
       }
       setMedModal(null);
+      await refreshState({ silent: true });
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  }
+
+  async function saveStockModal(e) {
+    e.preventDefault();
+    if (!canEditInv || !stockModal) return;
+    const f = e.target;
+    const payload = {
+      medicine_id: stockModal.id,
+      batch_no: f.batchNo.value.trim().toUpperCase(),
+      expiry_date: f.expiryDate.value,
+      sealed_cartons: Math.max(0, Number(f.cartons.value) || 0),
+      open_strips: Math.max(0, Number(f.strips.value) || 0),
+      purchase_rate_per_strip: Number(f.purchaseRate.value) || round2(stockModal.ptr_per_strip * 0.85),
+      pts_per_base: Number(f.ptsBase.value) || round2(stockModal.ptr_per_strip / Math.max(1, stockModal.tabs_per_strip))
+    };
+    try {
+      await apiRequest('/inventory/batches', { method: 'POST', body: JSON.stringify(payload) });
+      toast(`Added stock batch ${payload.batch_no} (Exp ${payload.expiry_date}) to ${stockModal.name}.`, 'ok');
+      setStockModal(null);
       await refreshState({ silent: true });
     } catch (err) {
       toast(err.message, 'err');
@@ -619,6 +655,7 @@ export default function App() {
                   onInspectQuarantine={handleInspectQuarantine}
                   onOpenAddMedicine={() => setMedModal({ mode: 'add', data: null })}
                   onOpenEditMedicine={m => setMedModal({ mode: 'edit', data: m })}
+                  onOpenAddStock={m => setStockModal(m)}
                 />
               )}
 
@@ -834,10 +871,95 @@ export default function App() {
                     <input name="minBase" type="number" min="0" required className="input num" defaultValue={medModal.data?.min_base_qty || 300} />
                   </div>
                 </div>
+
+                {medModal.mode === 'add' && (
+                  <div className="glass-well stack-sm" style={{ padding: '12px 14px', marginTop: 4 }}>
+                    <div className="cell-title" style={{ fontSize: 12.5 }}>
+                      Opening Batch &amp; Expiry (Optional — makes medicine ready to sell immediately)
+                    </div>
+                    <div className="grid-3">
+                      <div className="field">
+                        <label className="label">Batch No.</label>
+                        <input name="openingBatchNo" className="input mono" placeholder="e.g. BT-2612" defaultValue={`BT-${TODAY.slice(2, 7).replace('-', '')}`} />
+                      </div>
+                      <div className="field">
+                        <label className="label">Expiry Date</label>
+                        <input name="expiryDate" type="date" className="input" defaultValue={addDays(TODAY, 365)} />
+                      </div>
+                      <div className="field">
+                        <label className="label">Purchase Rate / Strip (₹)</label>
+                        <input name="purchaseRate" type="number" step="0.5" min="0" className="input num" defaultValue={63.5} />
+                      </div>
+                    </div>
+                    <div className="grid-2">
+                      <div className="field">
+                        <label className="label">Opening Sealed Cartons</label>
+                        <input name="openingCartons" type="number" min="0" className="input num" defaultValue={0} />
+                      </div>
+                      <div className="field">
+                        <label className="label">Opening Strips</label>
+                        <input name="openingStrips" type="number" min="0" className="input num" defaultValue={10} />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="modal-foot">
                 <button type="button" className="btn btn-glass" onClick={() => setMedModal(null)}>Cancel</button>
                 <button type="submit" className="btn btn-primary">Save Medicine</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Stock & Expiry Batch Modal */}
+      {stockModal && (
+        <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setStockModal(null); }}>
+          <div className="modal" style={{ maxWidth: 520 }}>
+            <div className="modal-head">
+              <div>
+                <h3 className="panel-title">Add Batch &amp; Expiry Stock</h3>
+                <div className="cell-sub">{stockModal.name} · 1C={stockModal.strips_per_box}S · 1S={stockModal.tabs_per_strip} {stockModal.base_unit}s</div>
+              </div>
+              <button type="button" className="btn btn-glass btn--xs" onClick={() => setStockModal(null)}>Close</button>
+            </div>
+            <form onSubmit={saveStockModal}>
+              <div className="modal-body stack-sm">
+                <div className="grid-2">
+                  <div className="field">
+                    <label className="label">Batch No.</label>
+                    <input name="batchNo" required className="input mono" placeholder="e.g. BT-2612" defaultValue={`BT-${TODAY.slice(2, 7).replace('-', '')}`} />
+                  </div>
+                  <div className="field">
+                    <label className="label">Expiry Date</label>
+                    <input name="expiryDate" type="date" required className="input" defaultValue={addDays(TODAY, 365)} />
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <div className="field">
+                    <label className="label">Sealed Cartons</label>
+                    <input name="cartons" type="number" min="0" required className="input num" defaultValue={0} />
+                  </div>
+                  <div className="field">
+                    <label className="label">Strips</label>
+                    <input name="strips" type="number" min="0" required className="input num" defaultValue={20} />
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <div className="field">
+                    <label className="label">Purchase Rate / Strip (₹)</label>
+                    <input name="purchaseRate" type="number" step="0.01" min="0" required className="input num" defaultValue={round2((stockModal.ptr_per_strip || 50) * 0.85)} />
+                  </div>
+                  <div className="field">
+                    <label className="label">Sale Rate (PTS / {stockModal.base_unit} ₹)</label>
+                    <input name="ptsBase" type="number" step="0.01" min="0" required className="input num" defaultValue={round2((stockModal.ptr_per_strip || 50) / Math.max(1, stockModal.tabs_per_strip))} />
+                  </div>
+                </div>
+              </div>
+              <div className="modal-foot">
+                <button type="button" className="btn btn-glass" onClick={() => setStockModal(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary">Save Batch Stock</button>
               </div>
             </form>
           </div>
