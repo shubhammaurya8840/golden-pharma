@@ -65,6 +65,8 @@ export async function ensureSchema() {
       await pool.query("ALTER TABLE blind_audits ADD COLUMN IF NOT EXISTS alert_ack BOOLEAN NOT NULL DEFAULT FALSE");
       await pool.query('ALTER TABLE day_closings DROP CONSTRAINT IF EXISTS day_closings_status_check');
       await pool.query("ALTER TABLE day_closings ADD CONSTRAINT day_closings_status_check CHECK (status IN ('PENDING', 'MISMATCHED', 'RECONCILED', 'REJECTED'))");
+      await pool.query('ALTER TABLE notifications DROP CONSTRAINT IF EXISTS notifications_type_check');
+      await pool.query("ALTER TABLE notifications ADD CONSTRAINT notifications_type_check CHECK (type IN ('APPROVAL', 'EOD', 'ALERT', 'SECURITY', 'INFO', 'REMINDER'))");
     })();
   }
   return initPromise;

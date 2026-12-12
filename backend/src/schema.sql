@@ -338,7 +338,7 @@ CREATE TABLE IF NOT EXISTS notifications (
   target_roles JSONB NOT NULL DEFAULT '["SUPERADMIN","ADMIN","OPERATOR"]'::jsonb,
   title TEXT NOT NULL,
   message TEXT NOT NULL,
-  type TEXT NOT NULL DEFAULT 'INFO' CHECK (type IN ('APPROVAL', 'EOD', 'ALERT', 'SECURITY', 'INFO')),
+  type TEXT NOT NULL DEFAULT 'INFO' CHECK (type IN ('APPROVAL', 'EOD', 'ALERT', 'SECURITY', 'INFO', 'REMINDER')),
   ref_doc TEXT DEFAULT '',
   actor_id TEXT NOT NULL,
   actor_name TEXT NOT NULL,
