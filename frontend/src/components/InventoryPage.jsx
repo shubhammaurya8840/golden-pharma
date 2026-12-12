@@ -34,8 +34,18 @@ export default function InventoryPage({
   const [filter, setFilter] = useState('all'); // 'all' | 'low' | 'near' | 'expired'
   const [search, setSearch] = useState('');
   const [inspectMed, setInspectMed] = useState(null);
+  const [selectedBatchId, setSelectedBatchId] = useState(null);
   const stockPrintRef = useRef(null);
   const medPrintRef = useRef(null);
+
+  function openInspect(med, batchId = null) {
+    setInspectMed(med);
+    setSelectedBatchId(batchId);
+  }
+  function closeInspect() {
+    setInspectMed(null);
+    setSelectedBatchId(null);
+  }
 
   useEffect(() => {
     if (initialView) setView(initialView);
@@ -165,20 +175,27 @@ export default function InventoryPage({
                           const tps = Math.max(1, Number(med.tabs_per_strip) || 1);
                           const totalStr = toStrips(totalBase, med);
                           return (
-                            <tr key={b.id}>
+                            <tr key={b.id} style={{ cursor: 'pointer' }} onClick={() => openInspect(med, b.id)}>
                               <td data-label="Medicine">
                                 <button
                                   type="button"
                                   className="btn-link cell-title"
                                   style={{ textAlign: 'left', padding: 0 }}
-                                  onClick={() => setInspectMed(med)}
+                                  onClick={e => { e.stopPropagation(); openInspect(med, b.id); }}
                                 >
                                   {med.name}
                                 </button>
                                 <div className="cell-sub mono">{med.rack_id}</div>
                               </td>
                               <td data-label="Batch & Expiry">
-                                <div className="mono cell-title">{b.batch_no}</div>
+                                <button
+                                  type="button"
+                                  className="btn-link mono cell-title"
+                                  style={{ textAlign: 'left', padding: 0 }}
+                                  onClick={e => { e.stopPropagation(); openInspect(med, b.id); }}
+                                >
+                                  {b.batch_no}
+                                </button>
                                 <div className="cell-sub date-nowrap">{fmtDate(b.expiry_date)} <span className={`badge ${st.badge}`}>{st.label}</span></div>
                               </td>
                               <td data-label="Stock" className={`num ${isLow ? 'text-danger' : ''}`}>
@@ -190,7 +207,7 @@ export default function InventoryPage({
                                 {canViewCost && <div className="cell-sub">Cost {fmtINR(round2((b.cost_per_base || 0) * tps))}</div>}
                               </td>
                               {showDisposeCol && (
-                                <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
+                                <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
                                   {st.code === 'EXPIRED' ? (
                                     <button
                                       type="button"
@@ -252,7 +269,7 @@ export default function InventoryPage({
                   const nearestSt = nearest ? getExpiryStatus(nearest.expiry_date) : null;
 
                   return (
-                    <tr key={m.id} onClick={() => setInspectMed(m)} style={{ cursor: 'pointer' }}>
+                    <tr key={m.id} onClick={() => openInspect(m, null)} style={{ cursor: 'pointer' }}>
                       <td data-label="Medicine">
                         <div className="cell-title" style={{ color: 'var(--accent)' }}>{m.name}</div>
                         <div className="cell-sub">{m.brand}{m.category ? ` · ${m.category}` : ''}</div>
@@ -471,8 +488,16 @@ export default function InventoryPage({
       {/* Medicine 360° Stock & History Modal */}
       {inspectMed && (() => {
         const med = db.medicines.find(x => x.id === inspectMed.id) || inspectMed;
+        const tps = Math.max(1, Number(med.tabs_per_strip) || 1);
         const tpc = tabsPerCarton(med);
         const medBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id && b.medicine_id === med.id);
+        const activeSelectedBatch = medBatches.find(b => b.id === selectedBatchId) || null;
+        const displayPtr = activeSelectedBatch
+          ? round2((Number(activeSelectedBatch.pts_per_base) || 0) * tps)
+          : round2(med.ptr_per_strip);
+        const displayCost = activeSelectedBatch
+          ? round2((Number(activeSelectedBatch.cost_per_base) || 0) * tps)
+          : null;
         const validBaseStock = medBatches
           .filter(b => getExpiryStatus(b.expiry_date).code !== 'EXPIRED')
           .reduce((s, b) => s + getBatchTotalBase(b, med), 0);
@@ -539,7 +564,7 @@ export default function InventoryPage({
         const recentLedger = allMedLedger.slice(0, 12);
 
         return (
-          <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setInspectMed(null); }}>
+          <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) closeInspect(); }}>
             <div className="modal" style={{ maxWidth: 820 }}>
               <div className="modal-head">
                 <div>
@@ -565,7 +590,7 @@ export default function InventoryPage({
                           disabled={!canEditInv}
                           title={canEditInv ? 'Add stock batch' : 'View only — permission disabled by Super Admin'}
                           onClick={() => {
-                            setInspectMed(null);
+                            closeInspect();
                             onOpenAddStock(med);
                           }}
                         >
@@ -578,7 +603,7 @@ export default function InventoryPage({
                         disabled={!canEditInv}
                         title={canEditInv ? 'Edit medicine master' : 'View only — permission disabled by Super Admin'}
                         onClick={() => {
-                          setInspectMed(null);
+                          closeInspect();
                           onOpenEditMedicine(med);
                         }}
                       >
@@ -586,7 +611,7 @@ export default function InventoryPage({
                       </button>
                     </>
                   )}
-                  <button type="button" className="btn btn-glass btn--xs" onClick={() => setInspectMed(null)}>Close</button>
+                  <button type="button" className="btn btn-glass btn--xs" onClick={closeInspect}>Close</button>
                 </div>
               </div>
 
@@ -620,35 +645,66 @@ export default function InventoryPage({
                     </div>
                   </div>
                   <div className="kpi-card">
-                    <div className="kpi-label">Standard Pricing</div>
-                    <div className="kpi-val">{fmtINR(med.ptr_per_strip)}</div>
-                    <div className="kpi-sub">PTR / Strip · MRP {fmtINR(med.mrp_per_strip)}</div>
+                    <div className="kpi-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span>{activeSelectedBatch ? `Standard Price (${activeSelectedBatch.batch_no})` : 'Standard Pricing'}</span>
+                      {activeSelectedBatch && (
+                        <button
+                          type="button"
+                          className="btn-link"
+                          style={{ fontSize: 10.5 }}
+                          onClick={() => setSelectedBatchId(null)}
+                        >
+                          Master
+                        </button>
+                      )}
+                    </div>
+                    <div className="kpi-val">{fmtINR(displayPtr)}</div>
+                    <div className="kpi-sub">
+                      PTR / Strip · MRP {fmtINR(med.mrp_per_strip)}
+                      {canViewCost && displayCost !== null ? ` · Cost ${fmtINR(displayCost)}` : ''}
+                    </div>
                   </div>
                 </div>
 
                 <div>
-                  <div className="label" style={{ marginBottom: 6 }}>Active Batches ({medBatches.length})</div>
+                  <div className="label" style={{ marginBottom: 6 }}>
+                    Active Batches ({medBatches.length}) <span className="secondary" style={{ fontWeight: 400 }}>— click any batch to see its Standard Price</span>
+                  </div>
                   <div className="table-wrap">
                     <table className="tbl">
                       <thead>
                         <tr>
                           <th>Batch</th>
                           <th>Expiry</th>
+                          <th className="num">PTR / Strip</th>
                           <th className="num">Pack Stock</th>
                           <th className="num">Total Strips</th>
                         </tr>
                       </thead>
                       <tbody>
                         {medBatches.length === 0 ? (
-                          <tr><td colSpan={4} className="empty-cell">No batches currently in inventory.</td></tr>
+                          <tr><td colSpan={5} className="empty-cell">No batches currently in inventory.</td></tr>
                         ) : (
                           medBatches.map(b => {
                             const st = getExpiryStatus(b.expiry_date);
                             const tot = getBatchTotalBase(b, med);
+                            const batchPtr = round2((Number(b.pts_per_base) || 0) * tps);
+                            const isPicked = b.id === activeSelectedBatch?.id;
                             return (
-                              <tr key={b.id}>
-                                <td data-label="Batch" className="mono cell-title">{b.batch_no}</td>
+                              <tr
+                                key={b.id}
+                                onClick={() => setSelectedBatchId(isPicked ? null : b.id)}
+                                style={{
+                                  cursor: 'pointer',
+                                  background: isPicked ? 'rgba(13, 148, 136, 0.14)' : undefined
+                                }}
+                              >
+                                <td data-label="Batch" className="mono cell-title">
+                                  {b.batch_no}
+                                  {isPicked && <span className="badge badge--accent" style={{ marginLeft: 6 }}>Selected</span>}
+                                </td>
                                 <td data-label="Expiry" className="date-nowrap">{fmtDate(b.expiry_date)} <span className={`badge ${st.badge}`}>{st.label}</span></td>
+                                <td data-label="PTR / Strip" className="num cell-title">{fmtINR(batchPtr)}</td>
                                 <td data-label="Stock" className="num">{formatStripQty(tot, med)}</td>
                                 <td data-label="Total Strips" className="num cell-title">{toStrips(tot, med)} Str</td>
                               </tr>
@@ -812,20 +868,23 @@ export default function InventoryPage({
                     <tr>
                       <th>Batch</th>
                       <th>Expiry</th>
+                      <th className="num">PTR / Str</th>
                       <th className="num">Pack Stock</th>
                       <th className="num">Total Strips</th>
                     </tr>
                   </thead>
                   <tbody>
                     {medBatches.length === 0 ? (
-                      <tr><td colSpan={4} style={{ textAlign: 'center' }}>No active batches.</td></tr>
+                      <tr><td colSpan={5} style={{ textAlign: 'center' }}>No active batches.</td></tr>
                     ) : (
                       medBatches.map(b => {
                         const tot = getBatchTotalBase(b, med);
+                        const batchPtr = round2((Number(b.pts_per_base) || 0) * tps);
                         return (
                           <tr key={b.id}>
                             <td className="mono">{b.batch_no}</td>
                             <td className="date-nowrap">{fmtDate(b.expiry_date)}</td>
+                            <td className="num">{fmtINR(batchPtr)}</td>
                             <td className="num">{formatStripQty(tot, med)}</td>
                             <td className="num" style={{ fontWeight: 700 }}>{toStrips(tot, med)} Str</td>
                           </tr>

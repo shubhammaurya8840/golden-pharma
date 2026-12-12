@@ -107,11 +107,11 @@ export default function OverviewPage({
       <div className="kpi-grid">
         <div className="kpi-card">
           <div className="kpi-label">Stock Available</div>
-          <div className="kpi-val">{totalSaleableStrips.toLocaleString('en-IN')} <span style={{ fontSize: 12, fontWeight: 500 }} className="muted">Strips</span></div>
+          <div className="kpi-val">{db.medicines.length} <span style={{ fontSize: 12, fontWeight: 500 }} className="muted">Medicines</span></div>
           <div className="kpi-sub">
             {isAdmin
-              ? `${db.medicines.length} Medicines · Cost ${fmtINR(totalCostValue)}`
-              : `${db.medicines.length} Medicines in stock`}
+              ? `Total Cost: ${fmtINR(totalCostValue)}`
+              : `${totalSaleableStrips.toLocaleString('en-IN')} Strips in stock`}
           </div>
         </div>
 
