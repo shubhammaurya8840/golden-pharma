@@ -76,6 +76,7 @@ export default function App() {
   const [tab, setTab] = useState('overview');
   const [invInitialView, setInvInitialView] = useState('batches');
   const [closingsInitialTab, setClosingsInitialTab] = useState('closing');
+  const [partiesInitialFilter, setPartiesInitialFilter] = useState('all');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toasts, setToasts] = useState([]);
   const [openDoc, setOpenDoc] = useState(null);
@@ -168,6 +169,7 @@ export default function App() {
   function navigateTo(nextTab, opts = {}) {
     if (nextTab === 'inventory') setInvInitialView(opts.subTab || 'batches');
     if (nextTab === 'closings') setClosingsInitialTab(opts.subTab || 'closing');
+    if (nextTab === 'parties') setPartiesInitialFilter(opts.filter || 'all');
     setTab(nextTab);
     setSidebarOpen(false);
   }
@@ -520,6 +522,17 @@ export default function App() {
     }
   }
 
+  async function handleAckAudit(auditId) {
+    if (!canApprove) return;
+    try {
+      await apiRequest(`/audits/${auditId}/ack`, { method: 'POST' });
+      toast('Audit alert marked as reviewed.', 'ok');
+      await refreshState({ silent: true });
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  }
+
   async function markNotificationRead(id) {
     try {
       await apiRequest(`/notifications/${id}/read`, { method: 'POST' });
@@ -631,6 +644,8 @@ export default function App() {
                   onNavigate={navigateTo}
                   onOpenDoc={setOpenDoc}
                   onOpenPayment={openPaymentModal}
+                  onMarkNotifRead={markNotificationRead}
+                  onAckAudit={handleAckAudit}
                 />
               )}
 
@@ -704,6 +719,7 @@ export default function App() {
                   key={activeShop.shop_id}
                   db={db}
                   user={user}
+                  initialFilter={partiesInitialFilter}
                   onOpenAddParty={() => setPartyModal({ mode: 'add', defaultType: 'Customer', data: null })}
                   onOpenEditParty={p => setPartyModal({ mode: 'edit', defaultType: p.type, data: p })}
                   onOpenPayment={openPaymentModal}
@@ -711,8 +727,13 @@ export default function App() {
                   onSendOverdueReminder={async invId => {
                     try {
                       await apiRequest(`/sales/${invId}/reminder`, { method: 'POST' });
+                      toast('15-day overdue reminder sent to Admin & Super Admin.', 'ok');
                       await refreshState({ silent: true });
-                    } catch (_) {}
+                      return true;
+                    } catch (err) {
+                      toast(err.message || 'Could not send reminder.', 'err');
+                      return false;
+                    }
                   }}
                   onToast={toast}
                 />

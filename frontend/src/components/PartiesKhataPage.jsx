@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { TODAY, daysUntil, fmtINR, formatBaseBreakdown, isDLExpired, round2 } from '../utils/pharmaMath';
 import { printElementNode } from '../utils/printDoc';
 import { hasPerm } from '../utils/permissions';
@@ -7,6 +7,7 @@ import PrintHeader from './PrintHeader';
 export default function PartiesKhataPage({
   db,
   user,
+  initialFilter = 'all',
   onOpenAddParty,
   onOpenEditParty,
   onOpenPayment,
@@ -16,17 +17,23 @@ export default function PartiesKhataPage({
 }) {
   const isSuper = user.role === 'SUPERADMIN';
   const canManageParties = !isSuper && hasPerm(user, 'manage_parties');
+  const canSendReminder = !isSuper && (hasPerm(user, 'create_sales') || hasPerm(user, 'manage_parties'));
   const canSeeSuppliers = isSuper || hasPerm(user, 'manage_parties') || hasPerm(user, 'create_purchase');
-  const [filter, setFilter] = useState('all'); // 'all' | 'Customer' | 'Supplier' | 'overdue'
+  const [filter, setFilter] = useState(initialFilter || 'all'); // 'all' | 'Customer' | 'Supplier' | 'overdue'
   const [search, setSearch] = useState('');
   const [drawerPartyId, setDrawerPartyId] = useState(null);
   const [drawerTab, setDrawerTab] = useState('medicines'); // 'medicines' | 'bills' | 'payments' | 'khata'
   const drawerPrintRef = useRef(null);
 
+  useEffect(() => {
+    if (initialFilter) setFilter(initialFilter);
+  }, [initialFilter]);
+
   const overdueInvoices = db.sales_invoices.filter(inv => {
     const unpaid = inv.total - (inv.paid || 0);
     return inv.status !== 'REVERSED' && unpaid > 0 && daysUntil(inv.due_date) < 0;
   });
+  const pendingReminderInvoices = overdueInvoices.filter(i => !i.reminder_sent_at);
 
   function getPartyStats(p) {
     const isCust = p.type === 'Customer';
@@ -84,7 +91,7 @@ export default function PartiesKhataPage({
     const q = search.trim().toLowerCase();
     if (filter === 'Customer' && p.type !== 'Customer') return false;
     if (filter === 'Supplier' && p.type !== 'Supplier') return false;
-    if (filter === 'overdue' && !overdueInvoices.some(i => i.party_id === p.id)) return false;
+    if (filter === 'overdue' && !pendingReminderInvoices.some(i => i.party_id === p.id)) return false;
     return !q || p.name.toLowerCase().includes(q) || p.mobile.includes(q) || p.gstin.toLowerCase().includes(q);
   });
 
@@ -146,13 +153,15 @@ export default function PartiesKhataPage({
     return [...map.values()];
   }
 
-  function copyReminder(inv) {
+  async function copyReminder(inv) {
+    if (inv.reminder_sent_at) {
+      return onToast(`Reminder already sent on ${inv.reminder_sent_at}.`, 'info');
+    }
     const due = round2(inv.total - (inv.paid || 0));
     const daysLate = Math.abs(daysUntil(inv.due_date));
     const msg = `Golden Pharma Payment Reminder: Invoice ${inv.id} dated ${inv.date} for ${fmtINR(due)} is overdue by ${daysLate} days (15-day credit term). Please remit payment at the earliest.`;
     navigator.clipboard?.writeText(msg).catch(() => {});
-    onSendOverdueReminder(inv.id);
-    onToast(`15-day reminder logged & copied for ${inv.party_name}.`, 'ok');
+    await onSendOverdueReminder(inv.id);
   }
 
   function openPartyDrawer(partyId) {
@@ -176,7 +185,7 @@ export default function PartiesKhataPage({
             </button>
           )}
           <button type="button" className={`pill-btn ${filter === 'overdue' ? 'active' : ''}`} onClick={() => setFilter('overdue')}>
-            15-Day Overdue ({overdueInvoices.length})
+            15-Day Overdue ({overdueInvoices.filter(i => !i.reminder_sent_at).length})
           </button>
         </div>
 
@@ -220,13 +229,13 @@ export default function PartiesKhataPage({
                 filteredParties.map(p => {
                   const dlExp = isDLExpired(p.dlExpiry);
                   const st = getPartyStats(p);
-                  const partyOverdue = overdueInvoices.find(i => i.party_id === p.id);
+                  const partyOverdue = pendingReminderInvoices.find(i => i.party_id === p.id) || overdueInvoices.find(i => i.party_id === p.id);
                   return (
                     <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => openPartyDrawer(p.id)}>
                       <td data-label="Party">
                         <div className="cell-title" style={{ color: 'var(--accent)' }}>
                           {p.name}{' '}
-                          {partyOverdue && <span className="badge badge--danger">15d Overdue</span>}
+                          {partyOverdue && !partyOverdue.reminder_sent_at && <span className="badge badge--danger">15d Overdue</span>}
                           {dlExp && <span className="badge badge--danger" style={{ marginLeft: 4 }}>DL Expired</span>}
                         </div>
                         <div className="cell-sub">{p.type} · {p.mobile}</div>
@@ -247,10 +256,14 @@ export default function PartiesKhataPage({
                       </td>
                       <td data-label="Actions" className="num" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
                         <div style={{ display: 'inline-flex', gap: 6 }}>
-                          {canManageParties && partyOverdue && (
-                            <button type="button" className="btn btn-tint btn--xs" onClick={() => copyReminder(partyOverdue)}>
-                              {partyOverdue.reminder_sent_at ? 'Reminded' : 'Remind'}
-                            </button>
+                          {canSendReminder && partyOverdue && (
+                            partyOverdue.reminder_sent_at ? (
+                              <span className="badge badge--ok">Reminded ({partyOverdue.reminder_sent_at})</span>
+                            ) : (
+                              <button type="button" className="btn btn-tint btn--xs" onClick={() => copyReminder(partyOverdue)}>
+                                Send Reminder
+                              </button>
+                            )
                           )}
                           {canManageParties && (
                             <>

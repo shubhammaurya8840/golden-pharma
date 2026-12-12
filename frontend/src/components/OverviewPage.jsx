@@ -10,10 +10,14 @@ export default function OverviewPage({
   pendingLockReason,
   onNavigate,
   onOpenDoc,
-  onOpenPayment
+  onOpenPayment,
+  onMarkNotifRead,
+  onAckAudit
 }) {
   const isSuper = user.role === 'SUPERADMIN';
   const isAdmin = isSuper || hasPerm(user, 'view_purchase_cost');
+  const canApprove = !isSuper && hasPerm(user, 'approve_requests');
+  const canSendReminder = !isSuper && (hasPerm(user, 'create_sales') || hasPerm(user, 'manage_parties'));
   const [histMode, setHistMode] = useState('sales'); // 'sales' | 'purchases'
   const shopBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id);
   const shopInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id && i.status !== 'REVERSED');
@@ -57,36 +61,57 @@ export default function OverviewPage({
     .filter(p => p.type === 'Supplier' && p.currentBalance > 0)
     .reduce((s, p) => s + p.currentBalance, 0);
 
+  // Only un-reminded overdue invoices need action; disappears immediately once reminded!
   const overdueInvoices = shopInvoices.filter(inv => {
     const unpaid = inv.total - (inv.paid || 0);
-    return unpaid > 0 && daysUntil(inv.due_date) < 0;
+    return unpaid > 0 && daysUntil(inv.due_date) < 0 && !inv.reminder_sent_at;
   });
 
   const pendingQuarantine = db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id && q.status === 'QUARANTINE');
   const pendingCancels = db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING');
-  const auditLosses = db.blind_audits.filter(a => a.shop_id === activeShop.shop_id && a.total_loss_value > 0);
+  const auditLosses = db.blind_audits.filter(a => a.shop_id === activeShop.shop_id && a.total_loss_value > 0 && !a.alert_ack);
   const mismatchClosings = db.day_closings.filter(c => c.shop_id === activeShop.shop_id && c.status === 'MISMATCHED');
+  const pendingEods = db.day_closings.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING');
+  const unreadReminderNotifs = (db.notifications || []).filter(
+    n => n.type === 'REMINDER' && (!Array.isArray(n.read_by) || !n.read_by.includes(user.id))
+  );
 
   const redFlags = [];
   if (isDayEndLocked) {
     redFlags.push({ label: 'Day-End Lock Active', detail: pendingLockReason, action: () => onNavigate('closings', { subTab: 'closing' }), btn: 'Resolve Closing' });
   }
-  if (mismatchClosings.length > 0) {
+  if (mismatchClosings.length > 0 && canApprove) {
     redFlags.push({ label: 'Cash / UPI Mismatch', detail: `${mismatchClosings.length} day closing requires Admin review.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Review' });
+  }
+  if (pendingEods.length > 0 && canApprove) {
+    redFlags.push({ label: 'Day-End Approval Pending', detail: `${pendingEods.length} day closing tally awaiting your approval.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Review EOD' });
   }
   if (auditLosses.length > 0) {
     const lossSum = auditLosses.reduce((s, a) => s + a.total_loss_value, 0);
-    redFlags.push({ label: 'Blind Audit Shortage', detail: `Shortage loss detected: ${fmtINR(lossSum)}`, action: () => onNavigate('returns'), btn: 'View Audit' });
+    redFlags.push({
+      label: 'Blind Audit Shortage',
+      detail: `Shortage loss detected: ${fmtINR(lossSum)}`,
+      action: () => (canApprove && onAckAudit ? onAckAudit(auditLosses[0].id) : onNavigate('returns')),
+      btn: canApprove ? 'Mark Reviewed' : 'View Audit'
+    });
   }
-  if (pendingCancels.length > 0) {
+  if (pendingCancels.length > 0 && canApprove) {
     redFlags.push({ label: 'Cancel / Reversal Queue', detail: `${pendingCancels.length} pending request(s) awaiting Admin approval.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Approval Queue' });
   }
-  if (pendingQuarantine.length > 0) {
+  if (pendingQuarantine.length > 0 && canApprove) {
     redFlags.push({ label: 'Quarantine Stock', detail: `${pendingQuarantine.length} returned batch item(s) awaiting inspection.`, action: () => onNavigate('inventory', { subTab: 'quarantine' }), btn: 'Inspect' });
   }
-  if (overdueInvoices.length > 0) {
-    redFlags.push({ label: '15-Day Payment Overdue', detail: `${overdueInvoices.length} customer invoice(s) past credit term.`, action: () => onNavigate('parties'), btn: 'Send Reminder' });
+  if (overdueInvoices.length > 0 && canSendReminder) {
+    redFlags.push({ label: '15-Day Payment Overdue', detail: `${overdueInvoices.length} customer invoice(s) past credit term.`, action: () => onNavigate('parties', { filter: 'overdue' }), btn: 'Send Reminder' });
   }
+  unreadReminderNotifs.forEach(n => {
+    redFlags.push({
+      label: n.title || 'Payment Reminder',
+      detail: n.message,
+      action: () => onMarkNotifRead && onMarkNotifRead(n.id),
+      btn: 'Acknowledge'
+    });
+  });
 
   return (
     <div className="container stack-lg">

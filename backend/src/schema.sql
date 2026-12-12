@@ -245,6 +245,7 @@ CREATE TABLE IF NOT EXISTS blind_audits (
   triggered_at TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'COMPLETED')),
   total_loss_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+  alert_ack BOOLEAN NOT NULL DEFAULT FALSE,
   submitted_by TEXT,
   submitted_at TEXT
 );

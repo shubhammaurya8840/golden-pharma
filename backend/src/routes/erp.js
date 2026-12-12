@@ -497,23 +497,49 @@ erpRouter.post('/sales', requireAuth, requirePermission('create_sales'), async (
   }
 });
 
-// POST /api/v1/sales/:id/reminder
-erpRouter.post('/sales/:id/reminder', requireAuth, requirePermission('manage_parties'), async (req, res, next) => {
+// POST /api/v1/sales/:id/reminder — Operator / Authorized Staff sends overdue reminder; Admin & SuperAdmin see it
+erpRouter.post('/sales/:id/reminder', requireAuth, async (req, res, next) => {
   try {
+    if (req.user.role === 'SUPERADMIN' || (!hasPerm(req.user, 'create_sales') && !hasPerm(req.user, 'manage_parties'))) {
+      return res.status(403).json({ error: 'Access denied: reminder permission required.' });
+    }
     await withTx(async client => {
-      const r = await client.query(
-        'UPDATE sales_invoices SET reminder_sent_at = $1 WHERE id = $2 RETURNING id, party_name',
-        [TODAY, req.params.id]
-      );
-      if (!r.rows[0]) throw Object.assign(new Error('Invoice not found.'), { status: 404 });
+      const invRes = await client.query('SELECT * FROM sales_invoices WHERE id = $1 FOR UPDATE', [req.params.id]);
+      const inv = invRes.rows[0];
+      if (!inv) throw Object.assign(new Error('Invoice not found.'), { status: 404 });
+      if (inv.status !== 'POSTED') throw Object.assign(new Error('Cannot send reminder for a reversed invoice.'), { status: 400 });
+      if (inv.reminder_sent_at) {
+        throw Object.assign(
+          new Error(`Payment reminder for ${inv.id} was already sent on ${inv.reminder_sent_at}. Duplicate blocked.`),
+          { status: 409 }
+        );
+      }
+
+      const dueAmt = round2(Number(inv.total) - Number(inv.paid || 0));
+      if (dueAmt <= 0) {
+        throw Object.assign(new Error(`Invoice ${inv.id} has already been paid in full.`), { status: 409 });
+      }
+
+      await client.query('UPDATE sales_invoices SET reminder_sent_at = $1 WHERE id = $2', [TODAY, inv.id]);
+
       await writeAuditAndNotify(client, {
         user: req.user,
+        shop_id: inv.shop_id,
+        channel: inv.channel,
         action_type: 'OVERDUE_REMINDER_SENT',
         entity_type: 'SalesInvoice',
-        entity_id: req.params.id,
+        entity_id: inv.id,
         severity: 'INFO',
-        before_state: req.params.id,
-        after_state: `15-day reminder sent to ${r.rows[0].party_name}`
+        before_state: `${inv.id} (${inv.party_name})`,
+        after_state: `15-day reminder sent by ${req.user.name} (Due ₹${dueAmt.toFixed(2)})`,
+        after_json: { invoice_id: inv.id, party_name: inv.party_name, due_amount: dueAmt, sent_date: TODAY },
+        notify: {
+          target_roles: ['ADMIN', 'SUPERADMIN'],
+          title: `15-Day Payment Reminder (${inv.id})`,
+          message: `${req.user.name} (${req.user.title}) sent overdue payment reminder to ${inv.party_name} for ${inv.id} — Due ₹${dueAmt.toFixed(2)}.`,
+          type: 'REMINDER',
+          ref_doc: inv.id
+        }
       });
     });
     res.json({ ok: true });
@@ -1223,6 +1249,17 @@ erpRouter.post('/audits/:id/submit', requireAuth, requirePermission('view_invent
     });
 
     res.json({ ok: true, total_loss_value: totalLoss });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/audits/:id/ack — Acknowledge/dismiss completed audit alert once reviewed
+erpRouter.post('/audits/:id/ack', requireAuth, requirePermission('approve_requests'), async (req, res, next) => {
+  try {
+    const r = await query('UPDATE blind_audits SET alert_ack = TRUE WHERE id = $1 RETURNING id', [req.params.id]);
+    if (!r.rows[0]) return res.status(404).json({ error: 'Audit record not found.' });
+    res.json({ ok: true });
   } catch (err) {
     next(err);
   }
