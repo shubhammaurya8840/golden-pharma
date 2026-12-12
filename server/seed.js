@@ -1,0 +1,342 @@
+import { withTx, query } from './db.js';
+import { hashPassword } from './security.js';
+import { createInitialDb, SHOPS } from '../src/data/seedData.js';
+import { TODAY, addDays } from '../src/utils/pharmaMath.js';
+
+let seedPromise = null;
+
+export async function ensureSeeded() {
+  if (!seedPromise) {
+    seedPromise = (async () => {
+      const check = await query('SELECT COUNT(*)::int AS c FROM shops');
+      if (check.rows[0].c > 0) return;
+
+      const init = createInitialDb();
+      const shop = SHOPS[0];
+
+      await withTx(async client => {
+        const recheck = await client.query('SELECT COUNT(*)::int AS c FROM shops');
+        if (recheck.rows[0].c > 0) return;
+
+        await client.query(
+          `INSERT INTO shops (shop_id, name, short_name, address, state, state_code, gstin, dl_number_1, dl_number_2, phone)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+          [
+            shop.shop_id,
+            shop.name,
+            shop.shortName,
+            shop.address,
+            shop.state,
+            shop.stateCode,
+            shop.gstin,
+            shop.dl_number_1,
+            shop.dl_number_2,
+            shop.phone
+          ]
+        );
+
+        const defaultUsers = [
+          { id: 'USR-0', username: 'superadmin', pw: 'super123', role: 'SUPERADMIN', scope: 'ALL', name: 'Vikram Singh', title: 'Super Admin' },
+          { id: 'USR-1', username: 'admin', pw: 'admin123', role: 'ADMIN', scope: 'WHOLESALE', name: 'Rajesh Agrawal', title: 'Admin' },
+          { id: 'USR-2', username: 'operator', pw: 'operator123', role: 'OPERATOR', scope: 'WHOLESALE', name: 'Sandeep Mishra', title: 'Sales Manager' }
+        ];
+        for (const u of defaultUsers) {
+          await client.query(
+            `INSERT INTO users (id, username, password_hash, role, panel_scope, name, title)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            [u.id, u.username, hashPassword(u.pw), u.role, u.scope, u.name, u.title]
+          );
+        }
+
+        const categories = [
+          ['CAT-1', 'Analgesics & Fever'],
+          ['CAT-2', 'Antibiotics'],
+          ['CAT-3', 'Gastro & Antacids'],
+          ['CAT-4', 'Vitamins & Supplements'],
+          ['CAT-5', 'General Medicine']
+        ];
+        for (const [cid, cname] of categories) {
+          await client.query('INSERT INTO medicine_categories (id, name) VALUES ($1,$2)', [cid, cname]);
+        }
+
+        const medCatMap = {
+          'MED-1': 'Analgesics & Fever',
+          'MED-2': 'Antibiotics',
+          'MED-3': 'Gastro & Antacids',
+          'MED-4': 'Antibiotics',
+          'MED-5': 'Vitamins & Supplements'
+        };
+
+        for (const m of init.medicines) {
+          await client.query(
+            `INSERT INTO medicines (id, name, brand, category, base_unit, tabs_per_strip, strips_per_box, rack_id, hsn, gst_rate, barcode, mrp_per_strip, ptr_per_strip, min_base_qty)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+            [
+              m.id,
+              m.name,
+              m.brand,
+              medCatMap[m.id] || 'General Medicine',
+              m.base_unit,
+              m.tabs_per_strip,
+              m.strips_per_box,
+              m.rack_id,
+              m.hsn,
+              m.gst_rate,
+              m.barcode || '',
+              m.mrp_per_strip,
+              m.ptr_per_strip,
+              m.min_base_qty
+            ]
+          );
+        }
+
+        for (const b of init.batches) {
+          await client.query(
+            `INSERT INTO batches (id, shop_id, medicine_id, batch_no, expiry_date, purchase_rate_per_strip, cost_per_base, pts_per_base, sealed_cartons, open_base_qty, carton_barcode)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+            [
+              b.id,
+              b.shop_id,
+              b.medicine_id,
+              b.batch_no,
+              b.expiry_date,
+              b.purchase_rate_per_strip || 0,
+              b.cost_per_base || 0,
+              b.pts_per_base || 0,
+              b.sealed_cartons,
+              b.open_base_qty,
+              b.carton_barcode || ''
+            ]
+          );
+        }
+
+        for (const p of init.parties) {
+          await client.query(
+            `INSERT INTO parties (id, shop_id, panel_scope, name, type, mobile, state, state_code, gstin, dl_no, dl_expiry, opening_balance, current_balance)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+            [
+              p.id,
+              shop.shop_id,
+              'WHOLESALE',
+              p.name,
+              p.type,
+              p.mobile,
+              p.state,
+              p.stateCode,
+              p.gstin,
+              p.dlNo,
+              p.dlExpiry,
+              p.openingBalance,
+              p.currentBalance
+            ]
+          );
+        }
+
+        for (const inv of init.sales_invoices) {
+          await client.query(
+            `INSERT INTO sales_invoices (id, shop_id, channel, date, due_date, party_id, party_name, gst_type, subtotal, total_gst, total, paid, status, created_by, reminder_sent_at)
+             VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+            [
+              inv.id,
+              inv.shop_id,
+              inv.date,
+              inv.due_date,
+              inv.party_id,
+              inv.party_name,
+              inv.gst_type,
+              inv.subtotal,
+              inv.total_gst,
+              inv.total,
+              inv.paid || 0,
+              inv.status,
+              inv.created_by,
+              inv.reminder_sent_at
+            ]
+          );
+          for (const it of inv.items) {
+            await client.query(
+              `INSERT INTO sales_invoice_items (invoice_id, medicine_id, medicine_name, hsn, batch_id, batch_no, expiry_date, cartons, strips, tabs, base_qty, rate_per_base, gst_rate, taxable, gst_amt, amount)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+              [
+                inv.id,
+                it.medicine_id,
+                it.medicine_name,
+                it.hsn || '30049099',
+                it.batch_id,
+                it.batch_no,
+                it.expiry_date,
+                it.cartons,
+                it.strips,
+                it.tabs,
+                it.base_qty,
+                it.rate_per_base,
+                it.gst_rate,
+                it.taxable,
+                it.gst_amt,
+                it.amount
+              ]
+            );
+          }
+        }
+
+        for (const pur of init.purchases) {
+          await client.query(
+            `INSERT INTO purchases (id, shop_id, date, supplier_id, supplier_name, supplier_inv_no, gst_type, subtotal, total_gst, total, paid, created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'USR-1')`,
+            [
+              pur.id,
+              pur.shop_id,
+              pur.date,
+              pur.supplier_id,
+              pur.supplier_name,
+              pur.supplier_inv_no,
+              pur.gst_type,
+              pur.subtotal,
+              pur.total_gst,
+              pur.total,
+              pur.paid || 0
+            ]
+          );
+          for (const it of pur.items) {
+            await client.query(
+              `INSERT INTO purchase_items (purchase_id, medicine_id, medicine_name, batch_no, expiry_date, ordered_strips, received_strips, free_strips, rate_per_strip, gst_rate, taxable, gst_amt, amount)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+              [
+                pur.id,
+                it.medicine_id,
+                it.medicine_name,
+                it.batch_no,
+                it.expiry_date,
+                it.ordered_strips,
+                it.received_strips,
+                it.free_strips || 0,
+                it.rate_per_strip,
+                it.gst_rate,
+                it.taxable,
+                it.gst_amt,
+                it.amount
+              ]
+            );
+          }
+        }
+
+        for (const po of init.pending_pos) {
+          await client.query(
+            `INSERT INTO pending_pos (id, shop_id, purchase_id, supplier_id, supplier_name, medicine_id, medicine_name, batch_no, expiry_date, ordered_strips, received_strips, pending_strips, rate_per_strip, gst_rate, status)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+            [
+              po.id,
+              po.shop_id,
+              po.purchase_id,
+              po.supplier_id,
+              po.supplier_name,
+              po.medicine_id,
+              po.medicine_name,
+              po.batch_no,
+              po.expiry_date,
+              po.ordered_strips,
+              po.received_strips,
+              po.pending_strips,
+              po.rate_per_strip,
+              po.gst_rate,
+              po.status
+            ]
+          );
+        }
+
+        for (const cr of init.cancel_requests) {
+          await client.query(
+            `INSERT INTO cancel_requests (id, shop_id, doc_type, doc_id, requested_by, requested_by_name, reason, status, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+            [cr.id, cr.shop_id, cr.doc_type, cr.doc_id, cr.requested_by, cr.requested_by_name, cr.reason, cr.status, cr.created_at]
+          );
+        }
+
+        for (const a of init.blind_audits) {
+          await client.query(
+            `INSERT INTO blind_audits (id, shop_id, rack_id, triggered_by, triggered_at, status, total_loss_value)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            [a.id, a.shop_id, a.rack_id, a.triggered_by, a.triggered_at, a.status, a.total_loss_value || 0]
+          );
+          for (const l of a.lines) {
+            await client.query(
+              `INSERT INTO blind_audit_lines (audit_id, batch_id, medicine_id, medicine_name, batch_no, rack_id, system_base, counted_base, diff_base, loss_value)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+              [a.id, l.batch_id, l.medicine_id, l.medicine_name, l.batch_no, l.rack_id, l.system_base, l.counted_base, l.diff_base, l.loss_value || 0]
+            );
+          }
+        }
+
+        for (const dc of init.day_closings) {
+          await client.query(
+            `INSERT INTO day_closings (id, shop_id, business_date, expected_cash, expected_upi, actual_cash, actual_upi, status, closed_by, reviewed_by, note)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+            [
+              dc.id,
+              dc.shop_id,
+              dc.business_date,
+              dc.expected_cash,
+              dc.expected_upi,
+              dc.actual_cash,
+              dc.actual_upi,
+              dc.status,
+              dc.closed_by,
+              dc.reviewed_by,
+              dc.note
+            ]
+          );
+        }
+
+        for (const sl of init.stock_ledger) {
+          await client.query(
+            `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
+             VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+            [sl.id, sl.shop_id, sl.batch_id, sl.medicine_name, sl.batch_no, sl.qty_in_base, sl.qty_out_base, sl.balance_base, sl.ref_doc, sl.user_id, sl.date]
+          );
+        }
+
+        for (const pl of init.party_ledger) {
+          await client.query(
+            `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+             VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,$7,$8,$9,$10,'USR-1')`,
+            [pl.id, pl.shop_id, pl.party_id, pl.date, pl.ref_doc, pl.type, pl.debit, pl.credit, pl.mode || '', pl.note || '']
+          );
+        }
+
+        for (const al of init.audit_logs) {
+          await client.query(
+            `INSERT INTO audit_logs (id, shop_id, actor_id, actor_name, actor_role, channel, action_type, entity_type, entity_id, severity, before_state, after_state, timestamp)
+             VALUES ($1,$2,$3,$4,'OPERATOR','WHOLESALE',$5,'SalesInvoice','INV-100','WARN',$6,$7,$8)`,
+            [al.id, al.shop_id, al.actor_id, al.actor_name, al.action_type, al.before_state, al.after_state, al.timestamp]
+          );
+        }
+
+        for (const [k, v] of Object.entries(init.counters)) {
+          await client.query(
+            `INSERT INTO doc_counters (shop_id, counter_key, val) VALUES ($1,$2,$3)`,
+            [shop.shop_id, k, Number(v)]
+          );
+        }
+
+        await client.query(
+          `INSERT INTO notifications (id, shop_id, channel, target_roles, title, message, type, ref_doc, actor_id, actor_name)
+           VALUES ('NTF-INIT-1', $1, 'WHOLESALE', '["SUPERADMIN","ADMIN"]'::jsonb, 'Pending Approval', 'Operator requested cancellation for INV-100 (Wrong GSTIN)', 'ALERT', 'CR-1', 'USR-2', 'Sandeep Mishra')`,
+          [shop.shop_id]
+        );
+      });
+    })().catch(err => {
+      seedPromise = null;
+      throw err;
+    });
+  }
+  return seedPromise;
+}
+
+if (process.argv[1] && process.argv[1].endsWith('seed.js')) {
+  import('./db.js').then(async ({ ensureSchema, pool }) => {
+    await ensureSchema();
+    await ensureSeeded();
+    console.log('GOLDEN_PHARMA_POSTGRES_SEEDED');
+    await pool.end();
+  });
+}

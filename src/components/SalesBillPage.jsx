@@ -28,7 +28,7 @@ export default function SalesBillPage({
   onOpenDoc,
   onToast
 }) {
-  const isAdmin = user.role === 'ADMIN';
+  const isAdmin = user.role === 'ADMIN' || user.role === 'SUPERADMIN';
   const customers = db.parties.filter(p => p.type === 'Customer');
   const shopInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id);
   const [subTab, setSubTab] = useState('new'); // 'new' | 'history'
@@ -85,7 +85,7 @@ export default function SalesBillPage({
       const amount = round2(taxable + gstAmt);
 
       const netRate = totalOut > 0 ? taxable / totalOut : 0;
-      const belowCost = Boolean(batch && totalOut > 0 && netRate < batch.cost_per_base);
+      const belowCost = Boolean(batch && batch.cost_per_base !== null && totalOut > 0 && netRate < batch.cost_per_base);
 
       subtotal = round2(subtotal + taxable);
       totalGst = round2(totalGst + gstAmt);

@@ -12,7 +12,7 @@ export default function ClosingsControlPage({
   onInspectQuarantine,
   onOpenDoc
 }) {
-  const isAdmin = user.role === 'ADMIN';
+  const isAdmin = user.role === 'ADMIN' || user.role === 'SUPERADMIN';
   const [subTab, setSubTab] = useState(
     initialSubTab && (initialSubTab !== 'approvals' || isAdmin) ? initialSubTab : 'closing'
   ); // 'closing' | 'approvals' | 'logs'
@@ -40,6 +40,14 @@ export default function ClosingsControlPage({
   const [actualCash, setActualCash] = useState(expectedCash);
   const [actualUpi, setActualUpi] = useState(expectedUpi);
   const [note, setNote] = useState('');
+
+  React.useEffect(() => {
+    setActualCash(expectedCash);
+    setActualUpi(expectedUpi);
+  }, [expectedCash, expectedUpi]);
+
+  const isTodayDone = !pendingClosing && targetClosing?.status === 'RECONCILED';
+  const isTodayMismatched = !pendingClosing && targetClosing?.status === 'MISMATCHED';
 
   const shopCancelReqs = db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id);
   const shopQuarantine = db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id);
@@ -109,38 +117,52 @@ export default function ClosingsControlPage({
               </p>
             </div>
 
-            <form onSubmit={handleClosingSubmit} className="stack-md">
-              <div className="grid-4">
-                <div className="glass-well" style={{ padding: '10px 12px' }}>
-                  <div className="cell-sub">System Cash</div>
-                  <strong style={{ fontSize: 15 }}>{fmtINR(expectedCash)}</strong>
-                </div>
+            {isTodayDone ? (
+              <div className="notice notice--ok">
                 <div>
-                  <label className="label">Actual Physical Cash (₹)</label>
-                  <input type="number" step="0.01" className="input num" value={actualCash} onChange={e => setActualCash(e.target.value)} required />
-                </div>
-                <div className="glass-well" style={{ padding: '10px 12px' }}>
-                  <div className="cell-sub">System UPI</div>
-                  <strong style={{ fontSize: 15 }}>{fmtINR(expectedUpi)}</strong>
-                </div>
-                <div>
-                  <label className="label">Actual UPI Settled (₹)</label>
-                  <input type="number" step="0.01" className="input num" value={actualUpi} onChange={e => setActualUpi(e.target.value)} required />
+                  <strong>Day-End Approved &amp; Reconciled:</strong> Cash ({fmtINR(targetClosing.actual_cash)}) and UPI ({fmtINR(targetClosing.actual_upi)}) for <span className="mono">{TODAY}</span> are already tallied and locked against duplicate requests.
                 </div>
               </div>
+            ) : isTodayMismatched ? (
+              <div className="notice notice--danger">
+                <div>
+                  <strong>Mismatch Lock Active:</strong> Day-End Tally for <span className="mono">{TODAY}</span> is awaiting Admin / Super Admin approval &amp; unlock. Duplicate submission blocked.
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleClosingSubmit} className="stack-md">
+                <div className="grid-4">
+                  <div className="glass-well" style={{ padding: '10px 12px' }}>
+                    <div className="cell-sub">System Cash</div>
+                    <strong style={{ fontSize: 15 }}>{fmtINR(expectedCash)}</strong>
+                  </div>
+                  <div>
+                    <label className="label">Actual Physical Cash (₹)</label>
+                    <input type="number" step="0.01" className="input num" value={actualCash} onChange={e => setActualCash(e.target.value)} required />
+                  </div>
+                  <div className="glass-well" style={{ padding: '10px 12px' }}>
+                    <div className="cell-sub">System UPI</div>
+                    <strong style={{ fontSize: 15 }}>{fmtINR(expectedUpi)}</strong>
+                  </div>
+                  <div>
+                    <label className="label">Actual UPI Settled (₹)</label>
+                    <input type="number" step="0.01" className="input num" value={actualUpi} onChange={e => setActualUpi(e.target.value)} required />
+                  </div>
+                </div>
 
-              <div className="grid-2" style={{ alignItems: 'end' }}>
-                <div>
-                  <label className="label">Closing Remarks</label>
-                  <input type="text" className="input" placeholder="Optional tally note" value={note} onChange={e => setNote(e.target.value)} />
+                <div className="grid-2" style={{ alignItems: 'end' }}>
+                  <div>
+                    <label className="label">Closing Remarks</label>
+                    <input type="text" className="input" placeholder="Optional tally note" value={note} onChange={e => setNote(e.target.value)} />
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <button type="submit" className="btn btn-primary">
+                      Submit Day-End Tally
+                    </button>
+                  </div>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                  <button type="submit" className="btn btn-primary">
-                    Submit Day-End Tally
-                  </button>
-                </div>
-              </div>
-            </form>
+              </form>
+            )}
           </div>
 
           <div className="glass-panel">

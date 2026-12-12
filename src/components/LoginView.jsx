@@ -1,21 +1,27 @@
 import React, { useState } from 'react';
-import { USERS } from '../data/seedData';
+import { apiRequest } from '../utils/api';
 
 export default function LoginView({ onLogin }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
 
-  function submit(u, p) {
-    const clean = u.trim().toLowerCase();
-    const match = USERS.find(x => x.username === clean && x.password === p);
-    if (!match) {
-      setError('Invalid credentials. Use admin / admin123 or operator / operator123.');
-      return;
-    }
+  async function submit(u, p) {
     setError('');
-    onLogin({ id: match.id, username: match.username, role: match.role, name: match.name, title: match.title });
+    setLoading(true);
+    try {
+      const data = await apiRequest('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username: u.trim().toLowerCase(), password: p })
+      });
+      onLogin(data.user, data.token);
+    } catch (err) {
+      setError(err.message || 'Invalid credentials.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   function handleForm(e) {
@@ -30,12 +36,12 @@ export default function LoginView({ onLogin }) {
           <div className="brand-monogram">GP</div>
           <div>
             <div className="brand-name">Golden Pharma</div>
-            <div className="brand-sub">Wholesale &amp; Inventory Suite</div>
+            <div className="brand-sub">Wholesale Management Software</div>
           </div>
         </div>
 
         <h1 className="login-title">Sign in</h1>
-        <p className="login-desc">Wholesale billing, stock management &amp; party khata.</p>
+        <p className="login-desc">PostgreSQL backed wholesale billing, centralized inventory &amp; audit control.</p>
 
         {error && (
           <div className="notice notice--danger" style={{ marginBottom: 14, padding: '8px 12px' }}>
@@ -50,7 +56,7 @@ export default function LoginView({ onLogin }) {
               id="gp-user"
               type="text"
               className="input"
-              placeholder="admin or operator"
+              placeholder="superadmin, admin, or operator"
               value={username}
               onChange={e => setUsername(e.target.value)}
               autoComplete="username"
@@ -83,35 +89,31 @@ export default function LoginView({ onLogin }) {
             </div>
           </div>
 
-          <button type="submit" className="btn btn-primary btn--full" style={{ marginTop: 6 }}>
-            Sign In
+          <button type="submit" className="btn btn-primary btn--full" style={{ marginTop: 6 }} disabled={loading}>
+            {loading ? 'Signing in...' : 'Sign In'}
           </button>
         </form>
 
         <div className="demo-strip">
-          <div className="demo-strip-label">Quick Demo Access</div>
-          <div className="demo-grid">
-            <button
-              type="button"
-              className="demo-btn"
-              onClick={() => submit('admin', 'admin123')}
-            >
-              <div style={{ fontWeight: 600, fontSize: 12.5 }}>Admin</div>
-              <div className="mono muted" style={{ fontSize: 11 }}>admin / admin123</div>
+          <div className="demo-strip-label">Quick Access</div>
+          <div className="grid-3" style={{ gap: 6 }}>
+            <button type="button" className="demo-btn" onClick={() => submit('superadmin', 'super123')} disabled={loading}>
+              <div style={{ fontWeight: 600, fontSize: 12 }}>Super Admin</div>
+              <div className="mono muted" style={{ fontSize: 10 }}>superadmin</div>
             </button>
-            <button
-              type="button"
-              className="demo-btn"
-              onClick={() => submit('operator', 'operator123')}
-            >
-              <div style={{ fontWeight: 600, fontSize: 12.5 }}>Operator</div>
-              <div className="mono muted" style={{ fontSize: 11 }}>operator / operator123</div>
+            <button type="button" className="demo-btn" onClick={() => submit('admin', 'admin123')} disabled={loading}>
+              <div style={{ fontWeight: 600, fontSize: 12 }}>Admin</div>
+              <div className="mono muted" style={{ fontSize: 10 }}>admin</div>
+            </button>
+            <button type="button" className="demo-btn" onClick={() => submit('operator', 'operator123')} disabled={loading}>
+              <div style={{ fontWeight: 600, fontSize: 12 }}>Operator</div>
+              <div className="mono muted" style={{ fontSize: 10 }}>operator</div>
             </button>
           </div>
         </div>
 
         <div className="muted" style={{ textAlign: 'center', fontSize: 11, marginTop: 18 }}>
-          Golden Pharma • Medical Wholesale
+          Golden Pharma Wholesale Management Software
         </div>
       </div>
     </div>

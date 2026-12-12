@@ -1,0 +1,435 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import { query, withTx } from '../db.js';
+import {
+  requireAuth,
+  requirePanel,
+  requireRole,
+  sanitizeBatchForUser,
+  writeAuditAndNotify
+} from '../security.js';
+import {
+  TODAY,
+  deductBatchBaseTablets,
+  getBatchTotalBase,
+  getExpiryStatus,
+  round2
+} from '../../src/utils/pharmaMath.js';
+
+export const inventoryRouter = express.Router();
+
+// Reusable ACID stock deduction helper shared by Wholesale Sales & future Retail POS Panel
+export async function deductStockTx(client, { shopId = 'SHOP-1', channel = 'WHOLESALE', refDoc, user, items }) {
+  const results = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const qtyBase = Math.max(0, Math.floor(Number(it.qty_base) || 0));
+    if (qtyBase <= 0) {
+      throw Object.assign(new Error('Quantity in base units must be greater than zero.'), { status: 400 });
+    }
+
+    const rowRes = await client.query(
+      `SELECT b.*, m.name AS med_name, m.strips_per_box, m.tabs_per_strip, m.base_unit, m.hsn, m.gst_rate
+       FROM batches b
+       JOIN medicines m ON m.id = b.medicine_id
+       WHERE b.id = $1 AND b.shop_id = $2
+       FOR UPDATE OF b`,
+      [it.batch_id, shopId]
+    );
+    const batch = rowRes.rows[0];
+    if (!batch) {
+      throw Object.assign(new Error(`Batch ${it.batch_id} not found in centralized inventory.`), { status: 404 });
+    }
+    if (getExpiryStatus(batch.expiry_date).code === 'EXPIRED') {
+      throw Object.assign(new Error(`Batch ${batch.batch_no} is EXPIRED and blocked by FEFO lock.`), { status: 400 });
+    }
+
+    const medObj = {
+      strips_per_box: Number(batch.strips_per_box),
+      tabs_per_strip: Number(batch.tabs_per_strip)
+    };
+    const nextState = deductBatchBaseTablets(batch, medObj, qtyBase);
+
+    await client.query(
+      `UPDATE batches
+       SET sealed_cartons = $1, open_base_qty = $2, updated_at = NOW()
+       WHERE id = $3`,
+      [nextState.sealed_cartons, nextState.open_base_qty, batch.id]
+    );
+
+    const newBalance = getBatchTotalBase(
+      { sealed_cartons: nextState.sealed_cartons, open_base_qty: nextState.open_base_qty },
+      medObj
+    );
+    const slId = `SL-${Date.now()}-${i}-${crypto.randomBytes(2).toString('hex')}`;
+    await client.query(
+      `INSERT INTO stock_ledger
+        (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
+       VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9,$10,$11)`,
+      [slId, shopId, channel, batch.id, batch.med_name, batch.batch_no, qtyBase, newBalance, refDoc, user.id, TODAY]
+    );
+
+    results.push({
+      batch,
+      medObj,
+      qtyBase,
+      newBalance,
+      nextState
+    });
+  }
+  return results;
+}
+
+// GET /api/v1/inventory/categories
+inventoryRouter.get('/categories', requireAuth, async (req, res, next) => {
+  try {
+    const r = await query('SELECT id, name FROM medicine_categories ORDER BY name ASC');
+    res.json({ categories: r.rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/inventory/categories (Admin / SuperAdmin)
+inventoryRouter.post('/categories', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'Category name is required.' });
+    const created = await withTx(async client => {
+      const id = `CAT-${Date.now().toString().slice(-5)}`;
+      const ins = await client.query(
+        'INSERT INTO medicine_categories (id, name) VALUES ($1,$2) ON CONFLICT (name) DO NOTHING RETURNING id, name',
+        [id, name]
+      );
+      if (!ins.rows[0]) {
+        throw Object.assign(new Error('Category already exists.'), { status: 409 });
+      }
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        action_type: 'CATEGORY_ADDED',
+        entity_type: 'Category',
+        entity_id: id,
+        severity: 'INFO',
+        before_state: 'None',
+        after_state: name,
+        after_json: ins.rows[0]
+      });
+      return ins.rows[0];
+    });
+    res.status(201).json({ category: created });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/inventory/catalog — Centralized catalog for both Wholesale & Retail panels (isolated cost fields)
+inventoryRouter.get('/catalog', requireAuth, async (req, res, next) => {
+  try {
+    const [cats, meds, batches] = await Promise.all([
+      query('SELECT id, name FROM medicine_categories ORDER BY name ASC'),
+      query('SELECT * FROM medicines WHERE is_active = TRUE ORDER BY name ASC'),
+      query('SELECT * FROM batches ORDER BY expiry_date ASC')
+    ]);
+    res.json({
+      categories: cats.rows,
+      medicines: meds.rows.map(m => ({
+        ...m,
+        gst_rate: Number(m.gst_rate),
+        mrp_per_strip: Number(m.mrp_per_strip),
+        ptr_per_strip: Number(m.ptr_per_strip)
+      })),
+      batches: batches.rows.map(b => sanitizeBatchForUser(b, req.user))
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/inventory/batches — Centralized batch stock endpoint with optional filters
+inventoryRouter.get('/batches', requireAuth, async (req, res, next) => {
+  try {
+    const { shop_id = 'SHOP-1', medicine_id, only_valid } = req.query;
+    const params = [shop_id];
+    let sql = 'SELECT * FROM batches WHERE shop_id = $1';
+    if (medicine_id) {
+      params.push(medicine_id);
+      sql += ` AND medicine_id = $${params.length}`;
+    }
+    sql += ' ORDER BY expiry_date ASC';
+    const r = await query(sql, params);
+    let rows = r.rows.map(b => sanitizeBatchForUser(b, req.user));
+    if (only_valid === 'true') {
+      rows = rows.filter(b => getExpiryStatus(b.expiry_date).code !== 'EXPIRED' && (b.sealed_cartons > 0 || b.open_base_qty > 0));
+    }
+    res.json({ batches: rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/inventory/medicines (Admin / SuperAdmin — Wholesale authority)
+inventoryRouter.post(
+  '/medicines',
+  requireAuth,
+  requireRole('ADMIN', 'SUPERADMIN'),
+  requirePanel('WHOLESALE', 'ALL'),
+  async (req, res, next) => {
+    try {
+      const p = req.body || {};
+      const name = String(p.name || '').trim();
+      const brand = String(p.brand || '').trim();
+      if (!name || !brand) return res.status(400).json({ error: 'Medicine name and brand are required.' });
+
+      const med = await withTx(async client => {
+        const cat = String(p.category || 'General Medicine').trim() || 'General Medicine';
+        await client.query(
+          'INSERT INTO medicine_categories (id, name) VALUES ($1,$2) ON CONFLICT (name) DO NOTHING',
+          [`CAT-${Date.now().toString().slice(-4)}`, cat]
+        );
+        const id = `MED-${Date.now().toString().slice(-5)}-${crypto.randomBytes(1).toString('hex')}`;
+        const ins = await client.query(
+          `INSERT INTO medicines (id, name, brand, category, base_unit, tabs_per_strip, strips_per_box, rack_id, hsn, gst_rate, barcode, mrp_per_strip, ptr_per_strip, min_base_qty)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+           RETURNING *`,
+          [
+            id,
+            name,
+            brand,
+            cat,
+            p.base_unit || 'Tablet',
+            Math.max(1, Number(p.tabs_per_strip) || 10),
+            Math.max(1, Number(p.strips_per_box) || 10),
+            String(p.rack_id || 'RACK-A01').trim().toUpperCase(),
+            String(p.hsn || '30049099').trim(),
+            Number(p.gst_rate) || 12,
+            String(p.barcode || '').trim(),
+            round2(Number(p.mrp_per_strip) || 0),
+            round2(Number(p.ptr_per_strip) || 0),
+            Math.max(0, Number(p.min_base_qty) || 0)
+          ]
+        );
+        const row = ins.rows[0];
+        await writeAuditAndNotify(client, {
+          user: req.user,
+          action_type: 'MEDICINE_ADDED',
+          entity_type: 'Medicine',
+          entity_id: row.id,
+          severity: 'WARN',
+          before_state: 'New Medicine',
+          after_state: `${row.name} (PTR ₹${row.ptr_per_strip})`,
+          after_json: row
+        });
+        return row;
+      });
+      res.status(201).json({ medicine: med });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// PUT /api/v1/inventory/medicines/:id (Admin / SuperAdmin — tracks Before/After diff for SuperAdmin)
+inventoryRouter.put(
+  '/medicines/:id',
+  requireAuth,
+  requireRole('ADMIN', 'SUPERADMIN'),
+  requirePanel('WHOLESALE', 'ALL'),
+  async (req, res, next) => {
+    try {
+      const p = req.body || {};
+      const med = await withTx(async client => {
+        const curRes = await client.query('SELECT * FROM medicines WHERE id = $1 FOR UPDATE', [req.params.id]);
+        const cur = curRes.rows[0];
+        if (!cur) throw Object.assign(new Error('Medicine not found.'), { status: 404 });
+
+        const cat = String(p.category || cur.category || 'General Medicine').trim();
+        await client.query(
+          'INSERT INTO medicine_categories (id, name) VALUES ($1,$2) ON CONFLICT (name) DO NOTHING',
+          [`CAT-${Date.now().toString().slice(-4)}`, cat]
+        );
+
+        const upd = await client.query(
+          `UPDATE medicines
+           SET name=$1, brand=$2, category=$3, base_unit=$4, tabs_per_strip=$5, strips_per_box=$6,
+               rack_id=$7, hsn=$8, gst_rate=$9, barcode=$10, mrp_per_strip=$11, ptr_per_strip=$12,
+               min_base_qty=$13, updated_at=NOW()
+           WHERE id=$14
+           RETURNING *`,
+          [
+            String(p.name || cur.name).trim(),
+            String(p.brand || cur.brand).trim(),
+            cat,
+            p.base_unit || cur.base_unit,
+            Math.max(1, Number(p.tabs_per_strip) || cur.tabs_per_strip),
+            Math.max(1, Number(p.strips_per_box) || cur.strips_per_box),
+            String(p.rack_id || cur.rack_id).trim().toUpperCase(),
+            String(p.hsn || cur.hsn).trim(),
+            Number(p.gst_rate ?? cur.gst_rate),
+            String(p.barcode ?? cur.barcode).trim(),
+            round2(Number(p.mrp_per_strip ?? cur.mrp_per_strip)),
+            round2(Number(p.ptr_per_strip ?? cur.ptr_per_strip)),
+            Math.max(0, Number(p.min_base_qty ?? cur.min_base_qty)),
+            cur.id
+          ]
+        );
+        const after = upd.rows[0];
+        await writeAuditAndNotify(client, {
+          user: req.user,
+          action_type: 'MEDICINE_UPDATED',
+          entity_type: 'Medicine',
+          entity_id: after.id,
+          severity: 'WARN',
+          before_state: `${cur.name} (PTR ₹${cur.ptr_per_strip}, Rack ${cur.rack_id})`,
+          after_state: `${after.name} (PTR ₹${after.ptr_per_strip}, Rack ${after.rack_id})`,
+          before_json: cur,
+          after_json: after
+        });
+        return after;
+      });
+      res.json({ medicine: med });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// POST /api/v1/inventory/medicines/batch (CSV Auto-Add)
+inventoryRouter.post(
+  '/medicines/batch',
+  requireAuth,
+  requireRole('ADMIN', 'SUPERADMIN'),
+  requirePanel('WHOLESALE', 'ALL'),
+  async (req, res, next) => {
+    try {
+      const list = Array.isArray(req.body?.medicines) ? req.body.medicines : [];
+      if (list.length === 0) return res.json({ medicines: [] });
+      const created = await withTx(async client => {
+        const out = [];
+        for (const p of list) {
+          const id = p.id || `MED-${Date.now().toString().slice(-5)}-${crypto.randomBytes(2).toString('hex')}`;
+          const ins = await client.query(
+            `INSERT INTO medicines (id, name, brand, category, base_unit, tabs_per_strip, strips_per_box, rack_id, hsn, gst_rate, barcode, mrp_per_strip, ptr_per_strip, min_base_qty)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+             RETURNING *`,
+            [
+              id,
+              String(p.name).trim(),
+              String(p.brand || 'Generic').trim(),
+              String(p.category || 'General Medicine').trim(),
+              p.base_unit || 'Tablet',
+              Math.max(1, Number(p.tabs_per_strip) || 10),
+              Math.max(1, Number(p.strips_per_box) || 10),
+              String(p.rack_id || 'RACK-NEW').trim().toUpperCase(),
+              String(p.hsn || '30049099').trim(),
+              Number(p.gst_rate) || 12,
+              String(p.barcode || '').trim(),
+              round2(Number(p.mrp_per_strip) || 0),
+              round2(Number(p.ptr_per_strip) || 0),
+              Math.max(0, Number(p.min_base_qty) || 100)
+            ]
+          );
+          out.push(ins.rows[0]);
+        }
+        await writeAuditAndNotify(client, {
+          user: req.user,
+          action_type: 'MEDICINE_CSV_BATCH_ADDED',
+          entity_type: 'Medicine',
+          entity_id: `${out.length} items`,
+          severity: 'WARN',
+          before_state: 'CSV Import',
+          after_state: `Added ${out.map(x => x.name).join(', ')}`,
+          after_json: out.map(x => ({ id: x.id, name: x.name, ptr_per_strip: x.ptr_per_strip }))
+        });
+        return out;
+      });
+      res.status(201).json({ medicines: created });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// POST /api/v1/inventory/deduct — Centralized atomic deduction API for Wholesale & Retail POS panels
+inventoryRouter.post('/deduct', requireAuth, async (req, res, next) => {
+  try {
+    const { shop_id = 'SHOP-1', ref_doc, items } = req.body || {};
+    if (!ref_doc || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'ref_doc and non-empty items array are required.' });
+    }
+    const channel = req.user.panel_scope === 'RETAIL' ? 'RETAIL' : (req.body.channel === 'RETAIL' && req.user.role === 'SUPERADMIN' ? 'RETAIL' : 'WHOLESALE');
+    const result = await withTx(async client => {
+      const deducted = await deductStockTx(client, { shopId: shop_id, channel, refDoc: String(ref_doc), user: req.user, items });
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        shop_id,
+        channel,
+        action_type: 'CENTRAL_INVENTORY_DEDUCT',
+        entity_type: 'Batch',
+        entity_id: String(ref_doc),
+        severity: 'INFO',
+        before_state: ref_doc,
+        after_state: `${channel} deducted ${items.length} line(s)`,
+        after_json: deducted.map(d => ({ batch_id: d.batch.id, qty_out: d.qtyBase, balance: d.newBalance }))
+      });
+      return deducted.map(d => ({
+        batch_id: d.batch.id,
+        batch_no: d.batch.batch_no,
+        qty_out_base: d.qtyBase,
+        balance_base: d.newBalance
+      }));
+    });
+    res.json({ ok: true, channel, deductions: result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/inventory/batches/:id/dispose — Dispose expired batch (Admin / SuperAdmin)
+inventoryRouter.post(
+  '/batches/:id/dispose',
+  requireAuth,
+  requireRole('ADMIN', 'SUPERADMIN'),
+  requirePanel('WHOLESALE', 'ALL'),
+  async (req, res, next) => {
+    try {
+      await withTx(async client => {
+        const bRes = await client.query(
+          `SELECT b.*, m.name AS med_name, m.strips_per_box, m.tabs_per_strip
+           FROM batches b JOIN medicines m ON m.id = b.medicine_id
+           WHERE b.id = $1 FOR UPDATE OF b`,
+          [req.params.id]
+        );
+        const b = bRes.rows[0];
+        if (!b) throw Object.assign(new Error('Batch not found.'), { status: 404 });
+        if (getExpiryStatus(b.expiry_date).code !== 'EXPIRED') {
+          throw Object.assign(new Error('Only expired batches can be disposed.'), { status: 400 });
+        }
+        const removed = getBatchTotalBase(b, { strips_per_box: b.strips_per_box, tabs_per_strip: b.tabs_per_strip });
+        if (removed <= 0) throw Object.assign(new Error('Batch is already empty.'), { status: 400 });
+
+        await client.query('UPDATE batches SET sealed_cartons = 0, open_base_qty = 0, updated_at = NOW() WHERE id = $1', [b.id]);
+        await client.query(
+          `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
+           VALUES ($1,$2,'WHOLESALE',$3,$4,$5,0,$6,0,'EXP-DISPOSE',$7,$8)`,
+          [`SL-${Date.now()}`, b.shop_id, b.id, b.med_name, b.batch_no, removed, req.user.id, TODAY]
+        );
+
+        await writeAuditAndNotify(client, {
+          user: req.user,
+          shop_id: b.shop_id,
+          action_type: 'EXPIRED_STOCK_DISPOSED',
+          entity_type: 'Batch',
+          entity_id: b.batch_no,
+          severity: 'WARN',
+          before_state: `${b.med_name} (${b.batch_no}): ${removed} base`,
+          after_state: 'Disposed (0 remaining)',
+          before_json: { batch_id: b.id, removed_base: removed },
+          after_json: { batch_id: b.id, balance_base: 0 }
+        });
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  }
+);

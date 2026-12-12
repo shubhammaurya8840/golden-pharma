@@ -1,0 +1,1720 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import { nextCounter, query, withTx } from '../db.js';
+import {
+  hashPassword,
+  nowStamp,
+  requireAuth,
+  requirePanel,
+  requireRole,
+  sanitizeBatchForUser,
+  signToken,
+  verifyPassword,
+  writeAuditAndNotify
+} from '../security.js';
+import { deductStockTx } from './inventory.js';
+import { TODAY, addDays, getBatchTotalBase, isDLExpired, round2, tabsPerCarton } from '../../src/utils/pharmaMath.js';
+
+export const erpRouter = express.Router();
+
+async function recalcPartySql(client, partyId) {
+  const pRes = await client.query('SELECT id, type, opening_balance FROM parties WHERE id = $1 FOR UPDATE', [partyId]);
+  const party = pRes.rows[0];
+  if (!party) return 0;
+
+  const sumRes = await client.query(
+    `SELECT COALESCE(SUM(debit), 0)::numeric AS deb, COALESCE(SUM(credit), 0)::numeric AS cred
+     FROM party_ledger WHERE party_id = $1`,
+    [partyId]
+  );
+  const deb = Number(sumRes.rows[0].deb || 0);
+  const cred = Number(sumRes.rows[0].cred || 0);
+  const bal = party.type === 'Customer'
+    ? round2(Number(party.opening_balance) + deb - cred)
+    : round2(Number(party.opening_balance) + cred - deb);
+
+  await client.query('UPDATE parties SET current_balance = $1 WHERE id = $2', [bal, partyId]);
+  return bal;
+}
+
+// POST /api/v1/auth/login
+erpRouter.post('/auth/login', async (req, res, next) => {
+  try {
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    if (!username || !password) {
+      return res.status(400).json({ error: 'Username and password are required.' });
+    }
+    const r = await query('SELECT * FROM users WHERE username = $1', [username]);
+    const u = r.rows[0];
+    if (!u || !verifyPassword(password, u.password_hash)) {
+      return res.status(401).json({ error: 'Invalid username or password.' });
+    }
+    if (!u.is_active) {
+      return res.status(403).json({ error: 'Account has been disabled by Admin / Super Admin.' });
+    }
+
+    const userObj = {
+      id: u.id,
+      username: u.username,
+      role: u.role,
+      panel_scope: u.panel_scope,
+      name: u.name,
+      title: u.title
+    };
+    const token = signToken(userObj);
+
+    await withTx(async client => {
+      await writeAuditAndNotify(client, {
+        user: userObj,
+        channel: userObj.panel_scope === 'RETAIL' ? 'RETAIL' : 'WHOLESALE',
+        action_type: 'USER_LOGIN',
+        entity_type: 'User',
+        entity_id: u.id,
+        severity: 'INFO',
+        before_state: username,
+        after_state: `Signed in (${u.role})`
+      });
+    });
+
+    res.json({ token, user: userObj });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/auth/me
+erpRouter.get('/auth/me', requireAuth, (req, res) => {
+  res.json({ user: req.user });
+});
+
+// GET /api/v1/state — Authority & Channel-isolated full state bootstrap
+erpRouter.get('/state', requireAuth, async (req, res, next) => {
+  try {
+    const user = req.user;
+    const isSuper = user.role === 'SUPERADMIN';
+    const isAdminOrSuper = user.role === 'ADMIN' || isSuper;
+    const channel = user.panel_scope === 'RETAIL' ? 'RETAIL' : 'WHOLESALE';
+
+    const [
+      shopRes,
+      catRes,
+      medRes,
+      batchRes,
+      partyRes,
+      invRes,
+      invItemRes,
+      retRes,
+      qrnRes,
+      crRes,
+      audRes,
+      audLineRes,
+      dcRes,
+      slRes,
+      plRes,
+      notifRes,
+      cntRes
+    ] = await Promise.all([
+      query('SELECT * FROM shops ORDER BY shop_id ASC LIMIT 1'),
+      query('SELECT id, name FROM medicine_categories ORDER BY name ASC'),
+      query('SELECT * FROM medicines WHERE is_active = TRUE ORDER BY name ASC'),
+      query('SELECT * FROM batches ORDER BY expiry_date ASC'),
+      isSuper
+        ? query('SELECT * FROM parties ORDER BY name ASC')
+        : isAdminOrSuper
+          ? query('SELECT * FROM parties WHERE panel_scope = $1 ORDER BY name ASC', [channel])
+          : query("SELECT * FROM parties WHERE panel_scope = $1 AND type = 'Customer' ORDER BY name ASC", [channel]),
+      isSuper
+        ? query('SELECT * FROM sales_invoices ORDER BY created_at DESC, id DESC')
+        : query('SELECT * FROM sales_invoices WHERE channel = $1 ORDER BY created_at DESC, id DESC', [channel]),
+      query('SELECT * FROM sales_invoice_items ORDER BY id ASC'),
+      query('SELECT * FROM sales_returns ORDER BY created_at DESC'),
+      query('SELECT * FROM quarantine_items ORDER BY id DESC'),
+      query('SELECT * FROM cancel_requests ORDER BY created_at DESC, id DESC'),
+      query('SELECT * FROM blind_audits ORDER BY triggered_at DESC, id DESC'),
+      query('SELECT * FROM blind_audit_lines ORDER BY id ASC'),
+      query('SELECT * FROM day_closings ORDER BY business_date DESC'),
+      isAdminOrSuper
+        ? query('SELECT * FROM stock_ledger ORDER BY created_at DESC LIMIT 200')
+        : query('SELECT * FROM stock_ledger WHERE channel = $1 ORDER BY created_at DESC LIMIT 200', [channel]),
+      isSuper
+        ? query('SELECT * FROM party_ledger ORDER BY created_at ASC, id ASC')
+        : isAdminOrSuper
+          ? query('SELECT * FROM party_ledger WHERE panel_scope = $1 ORDER BY created_at ASC, id ASC', [channel])
+          : query(
+              `SELECT pl.* FROM party_ledger pl
+               JOIN parties p ON p.id = pl.party_id
+               WHERE pl.panel_scope = $1 AND p.type = 'Customer'
+               ORDER BY pl.created_at ASC, pl.id ASC`,
+              [channel]
+            ),
+      query(
+        `SELECT * FROM notifications
+         WHERE target_roles @> $1::jsonb
+         ORDER BY created_at DESC LIMIT 80`,
+        [JSON.stringify([user.role])]
+      ),
+      query("SELECT counter_key, val FROM doc_counters WHERE shop_id = 'SHOP-1'")
+    ]);
+
+    let purchases = [];
+    let pending_pos = [];
+    let audit_logs = [];
+    let users = [];
+
+    if (isAdminOrSuper && (isSuper || user.panel_scope !== 'RETAIL')) {
+      const [purRes, purItemRes, poRes] = await Promise.all([
+        query('SELECT * FROM purchases ORDER BY created_at DESC, id DESC'),
+        query('SELECT * FROM purchase_items ORDER BY id ASC'),
+        query('SELECT * FROM pending_pos ORDER BY created_at DESC')
+      ]);
+      const pItemMap = new Map();
+      for (const it of purItemRes.rows) {
+        const list = pItemMap.get(it.purchase_id) || [];
+        list.push({
+          ...it,
+          rate_per_strip: Number(it.rate_per_strip),
+          gst_rate: Number(it.gst_rate),
+          taxable: Number(it.taxable),
+          gst_amt: Number(it.gst_amt),
+          amount: Number(it.amount)
+        });
+        pItemMap.set(it.purchase_id, list);
+      }
+      purchases = purRes.rows.map(p => ({
+        ...p,
+        subtotal: Number(p.subtotal),
+        total_gst: Number(p.total_gst),
+        total: Number(p.total),
+        paid: Number(p.paid),
+        items: pItemMap.get(p.id) || []
+      }));
+      pending_pos = poRes.rows.map(po => ({
+        ...po,
+        rate_per_strip: Number(po.rate_per_strip),
+        gst_rate: Number(po.gst_rate)
+      }));
+
+      const logRes = isSuper
+        ? await query('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 250')
+        : await query('SELECT * FROM audit_logs WHERE channel = $1 ORDER BY created_at DESC LIMIT 150', [channel]);
+      audit_logs = logRes.rows;
+
+      const uRes = isSuper
+        ? await query('SELECT id, username, role, panel_scope, name, title, is_active, created_at FROM users ORDER BY id ASC')
+        : await query("SELECT id, username, role, panel_scope, name, title, is_active, created_at FROM users WHERE role = 'OPERATOR' ORDER BY id ASC");
+      users = uRes.rows;
+    }
+
+    const invItemsMap = new Map();
+    for (const it of invItemRes.rows) {
+      const list = invItemsMap.get(it.invoice_id) || [];
+      list.push({
+        ...it,
+        rate_per_base: Number(it.rate_per_base),
+        gst_rate: Number(it.gst_rate),
+        taxable: Number(it.taxable),
+        gst_amt: Number(it.gst_amt),
+        amount: Number(it.amount)
+      });
+      invItemsMap.set(it.invoice_id, list);
+    }
+
+    const audLinesMap = new Map();
+    for (const l of audLineRes.rows) {
+      const list = audLinesMap.get(l.audit_id) || [];
+      list.push({
+        ...l,
+        // Never leak expected system_base to OPERATOR
+        system_base: isAdminOrSuper ? Number(l.system_base) : null,
+        counted_base: l.counted_base === null ? null : Number(l.counted_base),
+        diff_base: l.diff_base === null ? null : Number(l.diff_base),
+        loss_value: Number(l.loss_value || 0)
+      });
+      audLinesMap.set(l.audit_id, list);
+    }
+
+    const counters = {};
+    for (const c of cntRes.rows) counters[c.counter_key] = Number(c.val);
+
+    const shopRow = shopRes.rows[0];
+    const shop = shopRow
+      ? {
+          shop_id: shopRow.shop_id,
+          name: shopRow.name,
+          shortName: shopRow.short_name,
+          address: shopRow.address,
+          state: shopRow.state,
+          stateCode: shopRow.state_code,
+          gstin: shopRow.gstin,
+          dl_number_1: shopRow.dl_number_1,
+          dl_number_2: shopRow.dl_number_2,
+          phone: shopRow.phone
+        }
+      : null;
+
+    res.json({
+      shop,
+      categories: catRes.rows,
+      medicines: medRes.rows.map(m => ({
+        ...m,
+        gst_rate: Number(m.gst_rate),
+        mrp_per_strip: Number(m.mrp_per_strip),
+        ptr_per_strip: Number(m.ptr_per_strip)
+      })),
+      batches: batchRes.rows.map(b => sanitizeBatchForUser(b, user)),
+      parties: partyRes.rows.map(p => ({
+        id: p.id,
+        shop_id: p.shop_id,
+        panel_scope: p.panel_scope,
+        name: p.name,
+        type: p.type,
+        mobile: p.mobile,
+        state: p.state,
+        stateCode: p.state_code,
+        gstin: p.gstin,
+        dlNo: p.dl_no,
+        dlExpiry: p.dl_expiry,
+        openingBalance: Number(p.opening_balance),
+        currentBalance: Number(p.current_balance)
+      })),
+      sales_invoices: invRes.rows.map(inv => ({
+        ...inv,
+        subtotal: Number(inv.subtotal),
+        total_gst: Number(inv.total_gst),
+        total: Number(inv.total),
+        paid: Number(inv.paid),
+        items: invItemsMap.get(inv.id) || []
+      })),
+      purchases,
+      pending_pos,
+      sales_returns: retRes.rows.map(r => ({
+        ...r,
+        original_rate_per_base: Number(r.original_rate_per_base),
+        gst_rate: Number(r.gst_rate),
+        credit_amount: Number(r.credit_amount)
+      })),
+      quarantine_items: qrnRes.rows.map(q => ({
+        ...q,
+        credit_amount: Number(q.credit_amount)
+      })),
+      cancel_requests: crRes.rows,
+      blind_audits: audRes.rows.map(a => ({
+        ...a,
+        total_loss_value: Number(a.total_loss_value || 0),
+        lines: audLinesMap.get(a.id) || []
+      })),
+      day_closings: dcRes.rows.map(dc => ({
+        ...dc,
+        expected_cash: Number(dc.expected_cash),
+        expected_upi: Number(dc.expected_upi),
+        actual_cash: dc.actual_cash === null ? null : Number(dc.actual_cash),
+        actual_upi: dc.actual_upi === null ? null : Number(dc.actual_upi)
+      })),
+      stock_ledger: slRes.rows,
+      party_ledger: plRes.rows.map(pl => ({
+        ...pl,
+        debit: Number(pl.debit),
+        credit: Number(pl.credit)
+      })),
+      audit_logs,
+      notifications: notifRes.rows,
+      users,
+      counters
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/sales — Create Wholesale (or Retail) Sales Bill with ACID Inventory Deduction
+erpRouter.post('/sales', requireAuth, async (req, res, next) => {
+  try {
+    const p = req.body || {};
+    const shopId = p.shop_id || 'SHOP-1';
+    const channel = req.user.panel_scope === 'RETAIL' ? 'RETAIL' : 'WHOLESALE';
+    if (!p.party_id || !Array.isArray(p.items) || p.items.length === 0) {
+      return res.status(400).json({ error: 'Customer and at least one medicine line are required.' });
+    }
+
+    const invoice = await withTx(async client => {
+      // Check Day-End Lock
+      const lockRes = await client.query(
+        `SELECT business_date, status FROM day_closings
+         WHERE shop_id = $1 AND ((business_date < $2 AND status IN ('PENDING', 'MISMATCHED')) OR (business_date = $2 AND status = 'MISMATCHED'))
+         LIMIT 1`,
+        [shopId, TODAY]
+      );
+      if (lockRes.rows[0]) {
+        throw Object.assign(
+          new Error(`Day-End Cash/UPI lock active (${lockRes.rows[0].business_date}: ${lockRes.rows[0].status}). Billing blocked until Admin reconciles.`),
+          { status: 423 }
+        );
+      }
+
+      const shopRes = await client.query('SELECT * FROM shops WHERE shop_id = $1', [shopId]);
+      const shop = shopRes.rows[0];
+      if (!shop) throw Object.assign(new Error('Shop not found.'), { status: 404 });
+
+      const custRes = await client.query('SELECT * FROM parties WHERE id = $1 AND type = $2 FOR UPDATE', [p.party_id, 'Customer']);
+      const cust = custRes.rows[0];
+      if (!cust) throw Object.assign(new Error('Customer not found.'), { status: 404 });
+      if (req.user.role !== 'SUPERADMIN' && cust.panel_scope !== channel) {
+        throw Object.assign(new Error('Customer belongs to another isolated panel.'), { status: 403 });
+      }
+      if (isDLExpired(cust.dl_expiry)) {
+        throw Object.assign(new Error(`Customer Drug Licence expired on ${cust.dl_expiry}. Renew DL before billing.`), { status: 400 });
+      }
+
+      const invNum = await nextCounter(client, shopId, 'inv', 102);
+      const invId = `INV-${invNum}`;
+      const isIGST = cust.state_code !== shop.state_code;
+      const gstType = isIGST ? 'IGST' : 'CGST+SGST';
+
+      // Recompute items server-side and deduct via shared centralized stock service
+      const deductPayload = [];
+      const computedLines = [];
+      let subtotal = 0;
+      let totalGst = 0;
+
+      for (const it of p.items) {
+        const bRes = await client.query(
+          `SELECT b.*, m.name AS med_name, m.hsn, m.gst_rate, m.tabs_per_strip, m.strips_per_box
+           FROM batches b JOIN medicines m ON m.id = b.medicine_id
+           WHERE b.id = $1 AND b.medicine_id = $2`,
+          [it.batch_id, it.medicine_id]
+        );
+        const row = bRes.rows[0];
+        if (!row) throw Object.assign(new Error('Invalid medicine/batch selection.'), { status: 400 });
+
+        const c = Math.max(0, Math.floor(Number(it.cartons) || 0));
+        const s = Math.max(0, Math.floor(Number(it.strips) || 0));
+        const t = Math.max(0, Math.floor(Number(it.tabs) || 0));
+        const baseQty = (c * Number(row.strips_per_box) * Number(row.tabs_per_strip)) + (s * Number(row.tabs_per_strip)) + t;
+        if (baseQty <= 0) throw Object.assign(new Error(`Invalid quantity for ${row.med_name}.`), { status: 400 });
+
+        const ratePerBase = Math.max(0, Number(it.rate_per_base ?? row.pts_per_base));
+        const gstRate = Number(row.gst_rate || 0);
+        const taxable = round2(baseQty * ratePerBase);
+        const gstAmt = round2(taxable * (gstRate / 100));
+        const amount = round2(taxable + gstAmt);
+
+        subtotal = round2(subtotal + taxable);
+        totalGst = round2(totalGst + gstAmt);
+
+        deductPayload.push({ batch_id: row.id, qty_base: baseQty });
+        computedLines.push({
+          medicine_id: row.medicine_id,
+          medicine_name: row.med_name,
+          hsn: row.hsn || '30049099',
+          batch_id: row.id,
+          batch_no: row.batch_no,
+          expiry_date: row.expiry_date,
+          cartons: c,
+          strips: s,
+          tabs: t,
+          base_qty: baseQty,
+          rate_per_base: ratePerBase,
+          gst_rate: gstRate,
+          taxable,
+          gst_amt: gstAmt,
+          amount
+        });
+      }
+
+      const grandTotal = round2(subtotal + totalGst);
+      const paidAmt = round2(Math.min(grandTotal, Math.max(0, Number(p.paid) || 0)));
+      const payMode = p.payMode || 'UPI';
+      const dueDate = addDays(TODAY, 15);
+
+      await deductStockTx(client, { shopId, channel, refDoc: invId, user: req.user, items: deductPayload });
+
+      await client.query(
+        `INSERT INTO sales_invoices (id, shop_id, channel, date, due_date, party_id, party_name, gst_type, subtotal, total_gst, total, paid, status, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'POSTED',$13)`,
+        [invId, shopId, channel, TODAY, dueDate, cust.id, cust.name, gstType, subtotal, totalGst, grandTotal, paidAmt, req.user.id]
+      );
+
+      for (const l of computedLines) {
+        await client.query(
+          `INSERT INTO sales_invoice_items (invoice_id, medicine_id, medicine_name, hsn, batch_id, batch_no, expiry_date, cartons, strips, tabs, base_qty, rate_per_base, gst_rate, taxable, gst_amt, amount)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+          [invId, l.medicine_id, l.medicine_name, l.hsn, l.batch_id, l.batch_no, l.expiry_date, l.cartons, l.strips, l.tabs, l.base_qty, l.rate_per_base, l.gst_rate, l.taxable, l.gst_amt, l.amount]
+        );
+      }
+
+      await client.query(
+        `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,'','',$9)`,
+        [`PL-${Date.now()}-D`, shopId, channel, cust.id, TODAY, invId, `Wholesale Bill (${gstType})`, grandTotal, req.user.id]
+      );
+
+      if (paidAmt > 0) {
+        await client.query(
+          `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,'Paid at billing',$10)`,
+          [`PL-${Date.now()}-C`, shopId, channel, cust.id, TODAY, `${invId}/RCPT`, `Received on Bill (${payMode})`, paidAmt, payMode, req.user.id]
+        );
+      }
+
+      await recalcPartySql(client, cust.id);
+
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        shop_id: shopId,
+        channel,
+        action_type: 'SALE_INVOICE_POSTED',
+        entity_type: 'SalesInvoice',
+        entity_id: invId,
+        severity: 'INFO',
+        before_state: 'Draft Bill',
+        after_state: `${invId} (${cust.name} · ₹${grandTotal.toFixed(2)})`,
+        after_json: { id: invId, party: cust.name, total: grandTotal, paid: paidAmt, lines: computedLines.length }
+      });
+
+      return {
+        id: invId,
+        shop_id: shopId,
+        channel,
+        date: TODAY,
+        due_date: dueDate,
+        party_id: cust.id,
+        party_name: cust.name,
+        gst_type: gstType,
+        subtotal,
+        total_gst: totalGst,
+        total: grandTotal,
+        paid: paidAmt,
+        status: 'POSTED',
+        items: computedLines
+      };
+    });
+
+    res.status(201).json({ invoice });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/sales/:id/reminder
+erpRouter.post('/sales/:id/reminder', requireAuth, async (req, res, next) => {
+  try {
+    await withTx(async client => {
+      const r = await client.query(
+        'UPDATE sales_invoices SET reminder_sent_at = $1 WHERE id = $2 RETURNING id, party_name',
+        [TODAY, req.params.id]
+      );
+      if (!r.rows[0]) throw Object.assign(new Error('Invoice not found.'), { status: 404 });
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        action_type: 'OVERDUE_REMINDER_SENT',
+        entity_type: 'SalesInvoice',
+        entity_id: req.params.id,
+        severity: 'INFO',
+        before_state: req.params.id,
+        after_state: `15-day reminder sent to ${r.rows[0].party_name}`
+      });
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/purchases — Supplier Purchase Inward (Admin / SuperAdmin, Wholesale only)
+erpRouter.post(
+  '/purchases',
+  requireAuth,
+  requireRole('ADMIN', 'SUPERADMIN'),
+  requirePanel('WHOLESALE', 'ALL'),
+  async (req, res, next) => {
+    try {
+      const p = req.body || {};
+      const shopId = p.shop_id || 'SHOP-1';
+      if (!p.supplier_id || !p.supplier_inv_no || !Array.isArray(p.items) || p.items.length === 0) {
+        return res.status(400).json({ error: 'Supplier, invoice number, and items are required.' });
+      }
+
+      const purDoc = await withTx(async client => {
+        const shopRes = await client.query('SELECT * FROM shops WHERE shop_id = $1', [shopId]);
+        const shop = shopRes.rows[0];
+        const supRes = await client.query('SELECT * FROM parties WHERE id = $1 AND type = $2 FOR UPDATE', [p.supplier_id, 'Supplier']);
+        const sup = supRes.rows[0];
+        if (!sup) throw Object.assign(new Error('Supplier not found.'), { status: 404 });
+
+        const purNum = await nextCounter(client, shopId, 'pur', 52);
+        const purId = `PUR-0${purNum}`;
+        const isIGST = sup.state_code !== shop.state_code;
+        const gstType = isIGST ? 'IGST' : 'CGST+SGST';
+        const invDate = p.date || TODAY;
+
+        let subtotal = 0;
+        let totalGst = 0;
+        const computedItems = [];
+        let pendingCount = 0;
+
+        for (let i = 0; i < p.items.length; i++) {
+          const it = p.items[i];
+          const mRes = await client.query('SELECT * FROM medicines WHERE id = $1', [it.medicine_id]);
+          const med = mRes.rows[0];
+          if (!med) throw Object.assign(new Error(`Medicine ${it.medicine_id} not found.`), { status: 404 });
+
+          const batchNo = String(it.batch_no || '').trim().toUpperCase();
+          if (!batchNo) throw Object.assign(new Error(`Batch number required for ${med.name}.`), { status: 400 });
+
+          const rec = Math.max(0, Math.floor(Number(it.received_strips) || 0));
+          const ord = Math.max(rec, Math.floor(Number(it.ordered_strips) || rec));
+          const free = Math.max(0, Math.floor(Number(it.free_strips) || 0));
+          const rate = Math.max(0, Number(it.rate_per_strip) || 0);
+          const gst = Number(it.gst_rate ?? med.gst_rate);
+          const taxable = round2(rec * rate);
+          const gstAmt = round2(taxable * (gst / 100));
+          const amount = round2(taxable + gstAmt);
+          subtotal = round2(subtotal + taxable);
+          totalGst = round2(totalGst + gstAmt);
+
+          const totalStripsIn = rec + free;
+          const addCartons = Math.floor(totalStripsIn / Number(med.strips_per_box));
+          const addOpenBase = (totalStripsIn % Number(med.strips_per_box)) * Number(med.tabs_per_strip);
+          const costPerBase = round2(rate / Number(med.tabs_per_strip));
+          const ptsPerBase = round2(Number(med.ptr_per_strip) / Number(med.tabs_per_strip));
+
+          const existingBatch = await client.query(
+            'SELECT * FROM batches WHERE shop_id = $1 AND medicine_id = $2 AND batch_no = $3 FOR UPDATE',
+            [shopId, med.id, batchNo]
+          );
+          let batchId;
+          let balanceAfter;
+          if (existingBatch.rows[0]) {
+            const eb = existingBatch.rows[0];
+            const newSealed = Number(eb.sealed_cartons) + addCartons;
+            const newOpen = Number(eb.open_base_qty) + addOpenBase;
+            await client.query(
+              `UPDATE batches
+               SET sealed_cartons = $1, open_base_qty = $2, purchase_rate_per_strip = $3, cost_per_base = $4, expiry_date = $5, updated_at = NOW()
+               WHERE id = $6`,
+              [newSealed, newOpen, rate, costPerBase, it.expiry_date, eb.id]
+            );
+            batchId = eb.id;
+            balanceAfter = getBatchTotalBase({ sealed_cartons: newSealed, open_base_qty: newOpen }, med);
+          } else {
+            const batNum = await nextCounter(client, shopId, 'bat', 9);
+            batchId = `BAT-${batNum}`;
+            await client.query(
+              `INSERT INTO batches (id, shop_id, medicine_id, batch_no, expiry_date, purchase_rate_per_strip, cost_per_base, pts_per_base, sealed_cartons, open_base_qty, carton_barcode)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+              [batchId, shopId, med.id, batchNo, it.expiry_date, rate, costPerBase, ptsPerBase, addCartons, addOpenBase, `CTN-${batchNo}`]
+            );
+            balanceAfter = getBatchTotalBase({ sealed_cartons: addCartons, open_base_qty: addOpenBase }, med);
+          }
+
+          const totalInBase = totalStripsIn * Number(med.tabs_per_strip);
+          if (totalInBase > 0) {
+            await client.query(
+              `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
+               VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,0,$7,$8,$9,$10)`,
+              [`SL-${Date.now()}-${i}-${crypto.randomBytes(2).toString('hex')}`, shopId, batchId, med.name, batchNo, totalInBase, balanceAfter, purId, req.user.id, invDate]
+            );
+          }
+
+          const shortQty = Math.max(0, ord - rec);
+          if (shortQty > 0) {
+            const poNum = await nextCounter(client, shopId, 'po', 12);
+            await client.query(
+              `INSERT INTO pending_pos (id, shop_id, purchase_id, supplier_id, supplier_name, medicine_id, medicine_name, batch_no, expiry_date, ordered_strips, received_strips, pending_strips, rate_per_strip, gst_rate, status)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'PENDING')`,
+              [`PO-0${poNum}`, shopId, purId, sup.id, sup.name, med.id, med.name, batchNo, it.expiry_date, ord, rec, shortQty, rate, gst]
+            );
+            pendingCount++;
+          }
+
+          computedItems.push({
+            medicine_id: med.id,
+            medicine_name: med.name,
+            batch_no: batchNo,
+            expiry_date: it.expiry_date,
+            ordered_strips: ord,
+            received_strips: rec,
+            free_strips: free,
+            rate_per_strip: rate,
+            gst_rate: gst,
+            taxable,
+            gst_amt: gstAmt,
+            amount
+          });
+        }
+
+        const total = round2(subtotal + totalGst);
+        const paid = round2(Math.min(total, Math.max(0, Number(p.paid) || 0)));
+        const payMode = p.payMode || 'Bank';
+
+        await client.query(
+          `INSERT INTO purchases (id, shop_id, date, supplier_id, supplier_name, supplier_inv_no, gst_type, subtotal, total_gst, total, paid, created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+          [purId, shopId, invDate, sup.id, sup.name, String(p.supplier_inv_no).trim(), gstType, subtotal, totalGst, total, paid, req.user.id]
+        );
+
+        for (const it of computedItems) {
+          await client.query(
+            `INSERT INTO purchase_items (purchase_id, medicine_id, medicine_name, batch_no, expiry_date, ordered_strips, received_strips, free_strips, rate_per_strip, gst_rate, taxable, gst_amt, amount)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+            [purId, it.medicine_id, it.medicine_name, it.batch_no, it.expiry_date, it.ordered_strips, it.received_strips, it.free_strips, it.rate_per_strip, it.gst_rate, it.taxable, it.gst_amt, it.amount]
+          );
+        }
+
+        await client.query(
+          `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+           VALUES ($1,$2,'WHOLESALE',$3,$4,$5,'Purchase Inward',0,$6,'','',$7)`,
+          [`PL-${Date.now()}-P`, shopId, sup.id, invDate, `${purId} (${p.supplier_inv_no})`, total, req.user.id]
+        );
+
+        if (paid > 0) {
+          await client.query(
+            `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+             VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,$7,0,$8,'',$9)`,
+            [`PL-${Date.now()}-PP`, shopId, sup.id, invDate, `${purId}/PAY`, `Paid on Purchase (${payMode})`, paid, payMode, req.user.id]
+          );
+        }
+
+        await recalcPartySql(client, sup.id);
+
+        await writeAuditAndNotify(client, {
+          user: req.user,
+          shop_id: shopId,
+          action_type: 'PURCHASE_INWARD',
+          entity_type: 'Purchase',
+          entity_id: purId,
+          severity: 'INFO',
+          before_state: String(p.supplier_inv_no),
+          after_state: `${purId} (${sup.name} · ₹${total.toFixed(2)}, ${pendingCount} pending PO)`,
+          after_json: { id: purId, supplier: sup.name, total, paid, pendingCount }
+        });
+
+        return { id: purId, total };
+      });
+
+      res.status(201).json({ purchase: purDoc });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// POST /api/v1/pending-pos/:id/receive
+erpRouter.post(
+  '/pending-pos/:id/receive',
+  requireAuth,
+  requireRole('ADMIN', 'SUPERADMIN'),
+  requirePanel('WHOLESALE', 'ALL'),
+  async (req, res, next) => {
+    try {
+      const result = await withTx(async client => {
+        const poRes = await client.query('SELECT * FROM pending_pos WHERE id = $1 FOR UPDATE', [req.params.id]);
+        const po = poRes.rows[0];
+        if (!po) throw Object.assign(new Error('Pending PO not found.'), { status: 404 });
+        if (po.status !== 'PENDING') throw Object.assign(new Error('Pending PO already completed.'), { status: 409 });
+
+        const medRes = await client.query('SELECT * FROM medicines WHERE id = $1', [po.medicine_id]);
+        const med = medRes.rows[0];
+        const supRes = await client.query('SELECT * FROM parties WHERE id = $1', [po.supplier_id]);
+        const sup = supRes.rows[0];
+        const shopRes = await client.query('SELECT * FROM shops WHERE shop_id = $1', [po.shop_id]);
+        const shop = shopRes.rows[0];
+
+        const purNum = await nextCounter(client, po.shop_id, 'pur', 52);
+        const purId = `PUR-0${purNum}`;
+        const addCartons = Math.floor(Number(po.pending_strips) / Number(med.strips_per_box));
+        const addOpenBase = (Number(po.pending_strips) % Number(med.strips_per_box)) * Number(med.tabs_per_strip);
+        const totalBase = Number(po.pending_strips) * Number(med.tabs_per_strip);
+        const taxable = round2(Number(po.pending_strips) * Number(po.rate_per_strip));
+        const gstAmt = round2(taxable * (Number(po.gst_rate) / 100));
+        const amount = round2(taxable + gstAmt);
+        const isIGST = sup && shop && sup.state_code !== shop.state_code;
+
+        const bRes = await client.query(
+          'SELECT * FROM batches WHERE shop_id = $1 AND medicine_id = $2 AND batch_no = $3 FOR UPDATE',
+          [po.shop_id, po.medicine_id, po.batch_no]
+        );
+        let batchId;
+        let bal;
+        if (bRes.rows[0]) {
+          const eb = bRes.rows[0];
+          const ns = Number(eb.sealed_cartons) + addCartons;
+          const no = Number(eb.open_base_qty) + addOpenBase;
+          await client.query('UPDATE batches SET sealed_cartons=$1, open_base_qty=$2, updated_at=NOW() WHERE id=$3', [ns, no, eb.id]);
+          batchId = eb.id;
+          bal = getBatchTotalBase({ sealed_cartons: ns, open_base_qty: no }, med);
+        } else {
+          const batNum = await nextCounter(client, po.shop_id, 'bat', 9);
+          batchId = `BAT-${batNum}`;
+          await client.query(
+            `INSERT INTO batches (id, shop_id, medicine_id, batch_no, expiry_date, purchase_rate_per_strip, cost_per_base, pts_per_base, sealed_cartons, open_base_qty, carton_barcode)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+            [batchId, po.shop_id, po.medicine_id, po.batch_no, po.expiry_date, po.rate_per_strip, round2(Number(po.rate_per_strip) / Number(med.tabs_per_strip)), round2(Number(med.ptr_per_strip) / Number(med.tabs_per_strip)), addCartons, addOpenBase, `CTN-${po.batch_no}`]
+          );
+          bal = totalBase;
+        }
+
+        await client.query("UPDATE pending_pos SET pending_strips = 0, status = 'COMPLETED' WHERE id = $1", [po.id]);
+        await client.query(
+          `INSERT INTO purchases (id, shop_id, date, supplier_id, supplier_name, supplier_inv_no, gst_type, subtotal, total_gst, total, paid, created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11)`,
+          [purId, po.shop_id, TODAY, po.supplier_id, sup?.name || po.supplier_name, `${po.id}-REC`, isIGST ? 'IGST' : 'CGST+SGST', taxable, gstAmt, amount, req.user.id]
+        );
+        await client.query(
+          `INSERT INTO purchase_items (purchase_id, medicine_id, medicine_name, batch_no, expiry_date, ordered_strips, received_strips, free_strips, rate_per_strip, gst_rate, taxable, gst_amt, amount)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,$10,$11,$12)`,
+          [purId, po.medicine_id, med.name, po.batch_no, po.expiry_date, po.pending_strips, po.pending_strips, po.rate_per_strip, po.gst_rate, taxable, gstAmt, amount]
+        );
+        await client.query(
+          `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
+           VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,0,$7,$8,$9,$10)`,
+          [`SL-${Date.now()}`, po.shop_id, batchId, med.name, po.batch_no, totalBase, bal, `${purId}/${po.id}`, req.user.id, TODAY]
+        );
+        await client.query(
+          `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+           VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,0,$7,'','',$8)`,
+          [`PL-${Date.now()}`, po.shop_id, po.supplier_id, TODAY, `${purId} (${po.id})`, `Pending PO Supply Received (${po.pending_strips} Str)`, amount, req.user.id]
+        );
+        await recalcPartySql(client, po.supplier_id);
+
+        await writeAuditAndNotify(client, {
+          user: req.user,
+          shop_id: po.shop_id,
+          action_type: 'PENDING_PO_RECEIVED',
+          entity_type: 'PendingPO',
+          entity_id: po.id,
+          severity: 'WARN',
+          before_state: `${po.id} (${po.pending_strips} Str Pending)`,
+          after_state: `${purId} Completed`,
+          after_json: { po_id: po.id, purchase_id: purId, received_strips: po.pending_strips, amount }
+        });
+        return { purId, poId: po.id };
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// POST /api/v1/returns — Original-Rate Sales Return into Quarantine
+erpRouter.post('/returns', requireAuth, async (req, res, next) => {
+  try {
+    const p = req.body || {};
+    const qtyBase = Math.max(0, Math.floor(Number(p.qty_base) || 0));
+    if (!p.sales_invoice_id || !p.batch_id || qtyBase <= 0 || !String(p.reason || '').trim()) {
+      return res.status(400).json({ error: 'Valid invoice, batch, quantity, and reason are required.' });
+    }
+
+    const ret = await withTx(async client => {
+      const invRes = await client.query('SELECT * FROM sales_invoices WHERE id = $1', [p.sales_invoice_id]);
+      const inv = invRes.rows[0];
+      if (!inv || inv.status !== 'POSTED') {
+        throw Object.assign(new Error('Only POSTED invoices can be returned.'), { status: 400 });
+      }
+
+      const lineRes = await client.query(
+        'SELECT * FROM sales_invoice_items WHERE invoice_id = $1 AND batch_id = $2 LIMIT 1',
+        [inv.id, p.batch_id]
+      );
+      const line = lineRes.rows[0];
+      if (!line) throw Object.assign(new Error('Line item not found on original invoice.'), { status: 404 });
+
+      const prevRet = await client.query(
+        'SELECT COALESCE(SUM(qty_base), 0)::int AS q FROM sales_returns WHERE sales_invoice_id = $1 AND batch_id = $2',
+        [inv.id, p.batch_id]
+      );
+      const maxRemaining = Number(line.base_qty) - Number(prevRet.rows[0].q || 0);
+      if (qtyBase > maxRemaining) {
+        throw Object.assign(new Error(`Cannot return more than remaining billed quantity (${maxRemaining} base units).`), { status: 400 });
+      }
+
+      const origRate = Number(line.rate_per_base);
+      const gstRate = Number(line.gst_rate);
+      const taxable = round2(qtyBase * origRate);
+      const creditAmount = round2(taxable + round2(taxable * (gstRate / 100)));
+
+      const retNum = await nextCounter(client, inv.shop_id, 'ret', 1);
+      const qrnNum = await nextCounter(client, inv.shop_id, 'qrn', 1);
+      const retId = `RTN-${retNum}`;
+      const qrnId = `QRN-${qrnNum}`;
+
+      await client.query(
+        `INSERT INTO sales_returns (id, shop_id, sales_invoice_id, party_id, party_name, medicine_id, medicine_name, batch_id, batch_no, expiry_date, qty_base, original_rate_per_base, gst_rate, credit_amount, reason, date, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+        [retId, inv.shop_id, inv.id, inv.party_id, inv.party_name, line.medicine_id, line.medicine_name, line.batch_id, line.batch_no, line.expiry_date, qtyBase, origRate, gstRate, creditAmount, String(p.reason).trim(), TODAY, req.user.id]
+      );
+      await client.query(
+        `INSERT INTO quarantine_items (id, shop_id, return_id, sales_invoice_id, party_name, medicine_id, medicine_name, batch_id, batch_no, expiry_date, qty_base, credit_amount, reason, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'QUARANTINE')`,
+        [qrnId, inv.shop_id, retId, inv.id, inv.party_name, line.medicine_id, line.medicine_name, line.batch_id, line.batch_no, line.expiry_date, qtyBase, creditAmount, String(p.reason).trim()]
+      );
+      await client.query(
+        `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,'',$9,$10)`,
+        [`PL-${Date.now()}`, inv.shop_id, inv.channel, inv.party_id, TODAY, retId, `Sales Return (Orig Rate · ${inv.id})`, creditAmount, String(p.reason).trim(), req.user.id]
+      );
+      await recalcPartySql(client, inv.party_id);
+
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        shop_id: inv.shop_id,
+        channel: inv.channel,
+        action_type: 'SALES_RETURN_QUARANTINE',
+        entity_type: 'SalesReturn',
+        entity_id: retId,
+        severity: 'WARN',
+        before_state: inv.id,
+        after_state: `${retId}: +${qtyBase} base -> Quarantine (${qrnId})`,
+        after_json: { retId, qrnId, qtyBase, creditAmount },
+        notify: {
+          target_roles: ['SUPERADMIN', 'ADMIN'],
+          title: 'Quarantine Inspection Pending',
+          message: `${req.user.name} logged return ${retId} (${line.medicine_name}, ${qtyBase} base) into Quarantine.`,
+          type: 'ALERT',
+          ref_doc: qrnId
+        }
+      });
+
+      return { retId, qrnId, creditAmount };
+    });
+
+    res.status(201).json({ ok: true, ...ret });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/quarantine/:id/inspect (Admin / SuperAdmin — notifies BOTH Admin & Operator)
+erpRouter.post('/quarantine/:id/inspect', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+  try {
+    const approve = Boolean(req.body?.approve);
+    await withTx(async client => {
+      const qRes = await client.query('SELECT * FROM quarantine_items WHERE id = $1 FOR UPDATE', [req.params.id]);
+      const q = qRes.rows[0];
+      if (!q) throw Object.assign(new Error('Quarantine record not found.'), { status: 404 });
+      if (q.status !== 'QUARANTINE') {
+        throw Object.assign(new Error('This quarantine item has already been reviewed.'), { status: 409 });
+      }
+
+      if (approve) {
+        const bRes = await client.query(
+          `SELECT b.*, m.strips_per_box, m.tabs_per_strip
+           FROM batches b JOIN medicines m ON m.id = b.medicine_id
+           WHERE b.id = $1 FOR UPDATE OF b`,
+          [q.batch_id]
+        );
+        const b = bRes.rows[0];
+        if (b) {
+          const newOpen = Number(b.open_base_qty) + Number(q.qty_base);
+          await client.query('UPDATE batches SET open_base_qty = $1, updated_at = NOW() WHERE id = $2', [newOpen, b.id]);
+          const bal = getBatchTotalBase({ sealed_cartons: b.sealed_cartons, open_base_qty: newOpen }, b);
+          await client.query(
+            `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
+             VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,0,$7,$8,$9,$10)`,
+            [`SL-${Date.now()}`, q.shop_id, q.batch_id, q.medicine_name, q.batch_no, q.qty_base, bal, `${q.return_id}/APPR`, req.user.id, TODAY]
+          );
+        }
+      }
+
+      const nextStatus = approve ? 'APPROVED_RESTOCK' : 'REJECTED_SCRAP';
+      await client.query(
+        'UPDATE quarantine_items SET status = $1, reviewed_by = $2, reviewed_at = $3 WHERE id = $4',
+        [nextStatus, req.user.id, nowStamp(), q.id]
+      );
+
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        shop_id: q.shop_id,
+        action_type: approve ? 'QUARANTINE_APPROVED' : 'QUARANTINE_SCRAPPED',
+        entity_type: 'Quarantine',
+        entity_id: q.id,
+        severity: 'WARN',
+        before_state: `${q.return_id} (QUARANTINE)`,
+        after_state: approve ? `+${q.qty_base} Restocked` : 'Scrapped',
+        before_json: { status: 'QUARANTINE', qty_base: q.qty_base },
+        after_json: { status: nextStatus },
+        notify: {
+          target_roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'],
+          title: approve ? 'Quarantine Approved' : 'Quarantine Scrapped',
+          message: `${q.return_id} (${q.medicine_name}, ${q.qty_base} base) ${approve ? 'approved back to stock' : 'marked as scrap'} by ${req.user.name}.`,
+          type: 'APPROVAL',
+          ref_doc: q.return_id
+        }
+      });
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/cancel-requests — Strict Anti-Duplicate Cancel/Reversal Request
+erpRouter.post('/cancel-requests', requireAuth, async (req, res, next) => {
+  try {
+    const docId = String(req.body?.doc_id || '').trim();
+    const reason = String(req.body?.reason || '').trim();
+    if (!docId || !reason) {
+      return res.status(400).json({ error: 'Invoice ID and mandatory reason are required.' });
+    }
+
+    const crId = await withTx(async client => {
+      const invRes = await client.query('SELECT * FROM sales_invoices WHERE id = $1 FOR UPDATE', [docId]);
+      const inv = invRes.rows[0];
+      if (!inv) throw Object.assign(new Error('Sales invoice not found.'), { status: 404 });
+      if (inv.status === 'REVERSED') {
+        throw Object.assign(new Error(`Invoice ${docId} is already REVERSED. Duplicate request not allowed.`), { status: 409 });
+      }
+
+      const dupRes = await client.query(
+        "SELECT id, status FROM cancel_requests WHERE doc_type = 'Sales Invoice' AND doc_id = $1 AND status IN ('PENDING', 'APPROVED') LIMIT 1",
+        [docId]
+      );
+      if (dupRes.rows[0]) {
+        throw Object.assign(
+          new Error(`Reversal request ${dupRes.rows[0].id} (${dupRes.rows[0].status}) already exists for ${docId}.`),
+          { status: 409 }
+        );
+      }
+
+      const crNum = await nextCounter(client, inv.shop_id, 'cr', 2);
+      const id = `CR-${crNum}`;
+      await client.query(
+        `INSERT INTO cancel_requests (id, shop_id, doc_type, doc_id, requested_by, requested_by_name, reason, status, created_at)
+         VALUES ($1,$2,'Sales Invoice',$3,$4,$5,$6,'PENDING',$7)`,
+        [id, inv.shop_id, docId, req.user.id, req.user.name, reason, TODAY]
+      );
+
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        shop_id: inv.shop_id,
+        channel: inv.channel,
+        action_type: 'CANCEL_REQUEST_SUBMITTED',
+        entity_type: 'CancelRequest',
+        entity_id: id,
+        severity: 'WARN',
+        before_state: docId,
+        after_state: `${id} (Pending Admin)`,
+        after_json: { id, doc_id: docId, reason },
+        notify: {
+          target_roles: ['SUPERADMIN', 'ADMIN'],
+          title: 'New Invoice Cancel Request',
+          message: `${req.user.name} requested cancellation of ${docId} (${reason}).`,
+          type: 'ALERT',
+          ref_doc: id
+        }
+      });
+
+      return id;
+    });
+
+    res.status(201).json({ ok: true, id: crId });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'A reversal request for this invoice already exists (duplicate blocked).' });
+    }
+    next(err);
+  }
+});
+
+// POST /api/v1/cancel-requests/:id/review — Admin / SuperAdmin Approve or Reject (Notifies BOTH!)
+erpRouter.post('/cancel-requests/:id/review', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+  try {
+    const approve = Boolean(req.body?.approve);
+    await withTx(async client => {
+      const crRes = await client.query('SELECT * FROM cancel_requests WHERE id = $1 FOR UPDATE', [req.params.id]);
+      const cr = crRes.rows[0];
+      if (!cr) throw Object.assign(new Error('Reversal request not found.'), { status: 404 });
+      if (cr.status !== 'PENDING') {
+        throw Object.assign(new Error('This reversal request has already been processed.'), { status: 409 });
+      }
+
+      if (approve) {
+        const invRes = await client.query('SELECT * FROM sales_invoices WHERE id = $1 FOR UPDATE', [cr.doc_id]);
+        const inv = invRes.rows[0];
+        if (inv && inv.status === 'POSTED') {
+          await client.query("UPDATE sales_invoices SET status = 'REVERSED' WHERE id = $1", [inv.id]);
+          const itemsRes = await client.query('SELECT * FROM sales_invoice_items WHERE invoice_id = $1', [inv.id]);
+          for (let i = 0; i < itemsRes.rows.length; i++) {
+            const it = itemsRes.rows[i];
+            const bRes = await client.query(
+              `SELECT b.*, m.strips_per_box, m.tabs_per_strip
+               FROM batches b JOIN medicines m ON m.id = b.medicine_id
+               WHERE b.id = $1 FOR UPDATE OF b`,
+              [it.batch_id]
+            );
+            const b = bRes.rows[0];
+            if (b) {
+              const newOpen = Number(b.open_base_qty) + Number(it.base_qty);
+              await client.query('UPDATE batches SET open_base_qty = $1, updated_at = NOW() WHERE id = $2', [newOpen, b.id]);
+              const bal = getBatchTotalBase({ sealed_cartons: b.sealed_cartons, open_base_qty: newOpen }, b);
+              await client.query(
+                `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,$10,$11)`,
+                [`SL-${Date.now()}-${i}`, inv.shop_id, inv.channel, it.batch_id, it.medicine_name, it.batch_no, it.base_qty, bal, `${inv.id}/REV`, req.user.id, TODAY]
+              );
+            }
+          }
+          const creditRev = round2(Number(inv.total) - Number(inv.paid || 0));
+          await client.query(
+            `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,'',$9,$10)`,
+            [`PL-${Date.now()}`, inv.shop_id, inv.channel, inv.party_id, TODAY, `${inv.id}/REV`, `Invoice Reversed (${cr.id})`, creditRev, cr.reason, req.user.id]
+          );
+          await recalcPartySql(client, inv.party_id);
+        }
+      }
+
+      const nextStatus = approve ? 'APPROVED' : 'REJECTED';
+      await client.query(
+        'UPDATE cancel_requests SET status = $1, reviewed_by = $2, reviewed_by_name = $3, reviewed_at = $4 WHERE id = $5',
+        [nextStatus, req.user.id, req.user.name, nowStamp(), cr.id]
+      );
+
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        shop_id: cr.shop_id,
+        action_type: approve ? 'REVERSAL_APPROVED' : 'REVERSAL_REJECTED',
+        entity_type: 'CancelRequest',
+        entity_id: cr.id,
+        severity: 'WARN',
+        before_state: `${cr.doc_id} (PENDING)`,
+        after_state: approve ? `${cr.doc_id} REVERSED & Stock Restored` : `${cr.id} REJECTED`,
+        before_json: { cr_id: cr.id, doc_id: cr.doc_id, status: 'PENDING' },
+        after_json: { cr_id: cr.id, doc_id: cr.doc_id, status: nextStatus },
+        notify: {
+          target_roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'],
+          title: approve ? 'Invoice Reversal Approved' : 'Invoice Reversal Rejected',
+          message: `Request ${cr.id} for ${cr.doc_id} was ${approve ? 'APPROVED & stock restored' : 'REJECTED'} by ${req.user.name} (${req.user.title}).`,
+          type: 'APPROVAL',
+          ref_doc: cr.doc_id
+        }
+      });
+    });
+
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/audits — Trigger Surprise Blind Audit (Admin / SuperAdmin)
+erpRouter.post('/audits', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+  try {
+    const rackId = String(req.body?.rack_id || '').trim().toUpperCase();
+    const shopId = req.body?.shop_id || 'SHOP-1';
+    if (!rackId) return res.status(400).json({ error: 'Rack ID is required.' });
+
+    const audId = await withTx(async client => {
+      const bRes = await client.query(
+        `SELECT b.*, m.name AS med_name, m.strips_per_box, m.tabs_per_strip
+         FROM batches b JOIN medicines m ON m.id = b.medicine_id
+         WHERE b.shop_id = $1 AND m.rack_id = $2`,
+        [shopId, rackId]
+      );
+      const active = bRes.rows.filter(b => getBatchTotalBase(b, b) > 0);
+      if (active.length === 0) {
+        throw Object.assign(new Error(`No active stock batches found on ${rackId}.`), { status: 400 });
+      }
+
+      const num = await nextCounter(client, shopId, 'aud', 2);
+      const id = `AUD-${num}`;
+      await client.query(
+        `INSERT INTO blind_audits (id, shop_id, rack_id, triggered_by, triggered_at, status, total_loss_value)
+         VALUES ($1,$2,$3,$4,$5,'OPEN',0)`,
+        [id, shopId, rackId, req.user.id, TODAY]
+      );
+
+      for (const b of active) {
+        await client.query(
+          `INSERT INTO blind_audit_lines (audit_id, batch_id, medicine_id, medicine_name, batch_no, rack_id, system_base)
+           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [id, b.id, b.medicine_id, b.med_name, b.batch_no, rackId, getBatchTotalBase(b, b)]
+        );
+      }
+
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        shop_id: shopId,
+        action_type: 'BLIND_AUDIT_TRIGGERED',
+        entity_type: 'BlindAudit',
+        entity_id: id,
+        severity: 'INFO',
+        before_state: rackId,
+        after_state: `${id} Opened (${active.length} batch lines)`,
+        notify: {
+          target_roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'],
+          title: 'Rack Stock Audit Opened',
+          message: `Blind Stock Audit ${id} opened on ${rackId} by ${req.user.name}. Please submit physical count.`,
+          type: 'ALERT',
+          ref_doc: id
+        }
+      });
+
+      return id;
+    });
+
+    res.status(201).json({ ok: true, id: audId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/audits/:id/submit — Submit Physical Blind Count
+erpRouter.post('/audits/:id/submit', requireAuth, async (req, res, next) => {
+  try {
+    const countedRows = Array.isArray(req.body?.counted_rows) ? req.body.counted_rows : [];
+    const totalLoss = await withTx(async client => {
+      const audRes = await client.query('SELECT * FROM blind_audits WHERE id = $1 FOR UPDATE', [req.params.id]);
+      const aud = audRes.rows[0];
+      if (!aud) throw Object.assign(new Error('Audit not found.'), { status: 404 });
+      if (aud.status !== 'OPEN') throw Object.assign(new Error('Audit already completed.'), { status: 409 });
+
+      const linesRes = await client.query(
+        `SELECT l.*, b.pts_per_base FROM blind_audit_lines l
+         LEFT JOIN batches b ON b.id = l.batch_id
+         WHERE l.audit_id = $1`,
+        [aud.id]
+      );
+
+      let lossSum = 0;
+      for (const line of linesRes.rows) {
+        const match = countedRows.find(c => c.batch_id === line.batch_id);
+        const counted = Math.max(0, Math.floor(Number(match?.counted_base) || 0));
+        const diff = counted - Number(line.system_base);
+        const loss = diff < 0 ? round2(Math.abs(diff) * Number(line.pts_per_base || 0)) : 0;
+        lossSum = round2(lossSum + loss);
+
+        await client.query(
+          'UPDATE blind_audit_lines SET counted_base = $1, diff_base = $2, loss_value = $3 WHERE id = $4',
+          [counted, diff, loss, line.id]
+        );
+      }
+
+      await client.query(
+        "UPDATE blind_audits SET status = 'COMPLETED', total_loss_value = $1, submitted_by = $2, submitted_at = $3 WHERE id = $4",
+        [lossSum, req.user.id, nowStamp(), aud.id]
+      );
+
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        shop_id: aud.shop_id,
+        action_type: lossSum > 0 ? 'AUDIT_SHORTAGE_ALERT' : 'AUDIT_VERIFIED',
+        entity_type: 'BlindAudit',
+        entity_id: aud.id,
+        severity: lossSum > 0 ? 'CRITICAL' : 'INFO',
+        before_state: `${aud.id} (${aud.rack_id})`,
+        after_state: lossSum > 0 ? `Shortage Loss ₹${lossSum.toFixed(2)}` : '100% Matched',
+        after_json: { audit_id: aud.id, rack_id: aud.rack_id, total_loss_value: lossSum },
+        notify: {
+          target_roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'],
+          title: lossSum > 0 ? 'Audit Shortage Detected' : 'Stock Audit Completed',
+          message: lossSum > 0
+            ? `Audit ${aud.id} (${aud.rack_id}) reported shortage loss of ₹${lossSum.toFixed(2)} (Submitted by ${req.user.name}).`
+            : `Audit ${aud.id} (${aud.rack_id}) verified with zero variance.`,
+          type: lossSum > 0 ? 'SECURITY' : 'APPROVAL',
+          ref_doc: aud.id
+        }
+      });
+
+      return lossSum;
+    });
+
+    res.json({ ok: true, total_loss_value: totalLoss });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/day-closings — Day-End Cash/UPI Tally (Blocks duplicate once RECONCILED or MISMATCHED)
+erpRouter.post('/day-closings', requireAuth, async (req, res, next) => {
+  try {
+    const shopId = req.body?.shop_id || 'SHOP-1';
+    const targetDate = String(req.body?.business_date || TODAY);
+    const actualCash = round2(Number(req.body?.actual_cash) || 0);
+    const actualUpi = round2(Number(req.body?.actual_upi) || 0);
+    const note = String(req.body?.note || '').trim();
+
+    const closing = await withTx(async client => {
+      const existingRes = await client.query(
+        'SELECT * FROM day_closings WHERE shop_id = $1 AND business_date = $2 FOR UPDATE',
+        [shopId, targetDate]
+      );
+      const existing = existingRes.rows[0];
+      if (existing && existing.status === 'RECONCILED') {
+        throw Object.assign(
+          new Error(`Day-End Tally for ${targetDate} is already APPROVED & RECONCILED. Duplicate submission is blocked.`),
+          { status: 409 }
+        );
+      }
+      if (existing && existing.status === 'MISMATCHED') {
+        throw Object.assign(
+          new Error(`Day-End Tally for ${targetDate} has a mismatch lock awaiting Admin unlock.`),
+          { status: 409 }
+        );
+      }
+
+      const ledgerRes = await client.query(
+        `SELECT mode, COALESCE(SUM(credit - debit), 0)::numeric AS net
+         FROM party_ledger
+         WHERE shop_id = $1 AND date = $2 AND mode IN ('Cash', 'UPI')
+         GROUP BY mode`,
+        [shopId, targetDate]
+      );
+      let sysCash = 0;
+      let sysUpi = 0;
+      for (const r of ledgerRes.rows) {
+        if (r.mode === 'Cash') sysCash = Math.max(0, round2(Number(r.net)));
+        if (r.mode === 'UPI') sysUpi = Math.max(0, round2(Number(r.net)));
+      }
+      if (existing && existing.status === 'PENDING') {
+        sysCash = Number(existing.expected_cash);
+        sysUpi = Number(existing.expected_upi);
+      }
+
+      const match = Math.abs(sysCash - actualCash) < 0.01 && Math.abs(sysUpi - actualUpi) < 0.01;
+      const status = match ? 'RECONCILED' : 'MISMATCHED';
+      const finalNote = note || (match ? 'Tallied 100%' : 'Cash/UPI variance detected');
+
+      let savedId;
+      if (existing) {
+        await client.query(
+          `UPDATE day_closings
+           SET expected_cash = $1, expected_upi = $2, actual_cash = $3, actual_upi = $4,
+               status = $5, closed_by = $6, reviewed_by = $7, note = $8, updated_at = NOW()
+           WHERE id = $9`,
+          [sysCash, sysUpi, actualCash, actualUpi, status, req.user.id, match ? req.user.id : null, finalNote, existing.id]
+        );
+        savedId = existing.id;
+      } else {
+        savedId = `DC-${Date.now()}`;
+        await client.query(
+          `INSERT INTO day_closings (id, shop_id, business_date, expected_cash, expected_upi, actual_cash, actual_upi, status, closed_by, reviewed_by, note)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+          [savedId, shopId, targetDate, sysCash, sysUpi, actualCash, actualUpi, status, req.user.id, match ? req.user.id : null, finalNote]
+        );
+      }
+
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        shop_id: shopId,
+        action_type: match ? 'DAY_END_RECONCILED' : 'DAY_END_MISMATCH_LOCK',
+        entity_type: 'DayClosing',
+        entity_id: targetDate,
+        severity: match ? 'INFO' : 'CRITICAL',
+        before_state: `Expected Cash ₹${sysCash}, UPI ₹${sysUpi}`,
+        after_state: `${status} (Actual Cash ₹${actualCash}, UPI ₹${actualUpi})`,
+        after_json: { business_date: targetDate, status, sysCash, sysUpi, actualCash, actualUpi },
+        notify: {
+          target_roles: match ? ['SUPERADMIN', 'ADMIN', 'OPERATOR'] : ['SUPERADMIN', 'ADMIN'],
+          title: match ? 'EOD Approved & Reconciled' : 'EOD Mismatch — Billing Locked',
+          message: match
+            ? `Day-End Tally for ${targetDate} matched 100% and is approved (${req.user.name}).`
+            : `Cash/UPI mismatch on ${targetDate} by ${req.user.name}: Expected ₹${sysCash}/${sysUpi}, Declared ₹${actualCash}/${actualUpi}. Billing locked until Admin unlock.`,
+          type: match ? 'EOD' : 'SECURITY',
+          ref_doc: savedId
+        }
+      });
+
+      return { id: savedId, status, expected_cash: sysCash, expected_upi: sysUpi };
+    });
+
+    res.json({ ok: true, closing });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/day-closings/:id/unlock — Admin / SuperAdmin Unlock Mismatch (Notifies BOTH Admin & Operator!)
+erpRouter.post('/day-closings/:id/unlock', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+  try {
+    await withTx(async client => {
+      const dcRes = await client.query('SELECT * FROM day_closings WHERE id = $1 FOR UPDATE', [req.params.id]);
+      const dc = dcRes.rows[0];
+      if (!dc) throw Object.assign(new Error('Day closing record not found.'), { status: 404 });
+      if (dc.status === 'RECONCILED') {
+        throw Object.assign(new Error('This Day-End closing is already unlocked & reconciled.'), { status: 409 });
+      }
+
+      await client.query(
+        "UPDATE day_closings SET status = 'RECONCILED', reviewed_by = $1, note = $2, updated_at = NOW() WHERE id = $3",
+        [req.user.id, `${dc.note || 'Variance'} (Approved & Unlocked by ${req.user.name})`, dc.id]
+      );
+
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        shop_id: dc.shop_id,
+        action_type: 'DAY_END_ADMIN_UNLOCK',
+        entity_type: 'DayClosing',
+        entity_id: dc.business_date,
+        severity: 'CRITICAL',
+        before_state: `${dc.business_date} (MISMATCHED)`,
+        after_state: `RECONCILED & Unlocked by ${req.user.name}`,
+        before_json: { status: dc.status, expected_cash: dc.expected_cash, actual_cash: dc.actual_cash },
+        after_json: { status: 'RECONCILED', reviewed_by: req.user.id },
+        notify: {
+          target_roles: ['SUPERADMIN', 'ADMIN', 'OPERATOR'],
+          title: 'EOD Approved & Unlocked',
+          message: `Day-End Closing (${dc.business_date}) was approved and unlocked by ${req.user.name} (${req.user.title}). Billing is now active.`,
+          type: 'EOD',
+          ref_doc: dc.id
+        }
+      });
+    });
+
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/parties & PUT /api/v1/parties/:id (Admin / SuperAdmin)
+erpRouter.post('/parties', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+  try {
+    const p = req.body || {};
+    const name = String(p.name || '').trim();
+    if (!name || !['Customer', 'Supplier'].includes(p.type)) {
+      return res.status(400).json({ error: 'Valid party name and type are required.' });
+    }
+    const party = await withTx(async client => {
+      const id = `P-${Date.now().toString().slice(-5)}-${crypto.randomBytes(1).toString('hex')}`;
+      const gstin = String(p.gstin || '').trim().toUpperCase();
+      const opening = round2(Number(p.openingBalance) || 0);
+      const scope = req.user.panel_scope === 'RETAIL' ? 'RETAIL' : (p.panel_scope || 'WHOLESALE');
+      await client.query(
+        `INSERT INTO parties (id, shop_id, panel_scope, name, type, mobile, state, state_code, gstin, dl_no, dl_expiry, opening_balance, current_balance)
+         VALUES ($1,'SHOP-1',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)`,
+        [id, scope, name, p.type, String(p.mobile || ''), String(p.state || 'Uttar Pradesh'), gstin.slice(0, 2) || '09', gstin, String(p.dlNo || ''), String(p.dlExpiry || addDays(TODAY, 365)), opening]
+      );
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        channel: scope,
+        action_type: 'PARTY_ADDED',
+        entity_type: 'Party',
+        entity_id: id,
+        severity: 'WARN',
+        before_state: 'New Party',
+        after_state: `${name} (${p.type})`,
+        after_json: { id, name, type: p.type, gstin, dlNo: p.dlNo }
+      });
+      return { id, name };
+    });
+    res.status(201).json({ party });
+  } catch (err) {
+    next(err);
+  }
+});
+
+erpRouter.put('/parties/:id', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+  try {
+    const p = req.body || {};
+    await withTx(async client => {
+      const curRes = await client.query('SELECT * FROM parties WHERE id = $1 FOR UPDATE', [req.params.id]);
+      const cur = curRes.rows[0];
+      if (!cur) throw Object.assign(new Error('Party not found.'), { status: 404 });
+
+      const gstin = String(p.gstin ?? cur.gstin).trim().toUpperCase();
+      const opening = round2(Number(p.openingBalance ?? cur.opening_balance));
+      await client.query(
+        `UPDATE parties
+         SET name=$1, mobile=$2, state=$3, state_code=$4, gstin=$5, dl_no=$6, dl_expiry=$7, opening_balance=$8
+         WHERE id=$9`,
+        [String(p.name ?? cur.name).trim(), String(p.mobile ?? cur.mobile), String(p.state ?? cur.state), gstin.slice(0, 2) || cur.state_code, gstin, String(p.dlNo ?? cur.dl_no), String(p.dlExpiry ?? cur.dl_expiry), opening, cur.id]
+      );
+      const newBal = await recalcPartySql(client, cur.id);
+
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        channel: cur.panel_scope,
+        action_type: 'PARTY_UPDATED',
+        entity_type: 'Party',
+        entity_id: cur.id,
+        severity: 'WARN',
+        before_state: `${cur.name} (DL ${cur.dl_no} Exp ${cur.dl_expiry})`,
+        after_state: `${p.name ?? cur.name} (DL ${p.dlNo ?? cur.dl_no} Exp ${p.dlExpiry ?? cur.dl_expiry}, Bal ₹${newBal})`,
+        before_json: cur,
+        after_json: { ...p, current_balance: newBal }
+      });
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/payments (Admin / SuperAdmin)
+erpRouter.post('/payments', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+  try {
+    const p = req.body || {};
+    const amt = round2(Number(p.amount) || 0);
+    if (!p.partyId || amt <= 0) return res.status(400).json({ error: 'Valid party and positive amount are required.' });
+
+    const ref = await withTx(async client => {
+      const partyRes = await client.query('SELECT * FROM parties WHERE id = $1 FOR UPDATE', [p.partyId]);
+      const party = partyRes.rows[0];
+      if (!party) throw Object.assign(new Error('Party not found.'), { status: 404 });
+
+      const payNum = await nextCounter(client, party.shop_id, 'pay', 301);
+      const payRef = `PAY-${payNum}`;
+      const dir = p.direction === 'pay' ? 'pay' : 'receive';
+      const mode = p.mode || 'UPI';
+
+      await client.query(
+        `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        [`PL-${Date.now()}`, party.shop_id, party.panel_scope, party.id, TODAY, payRef, `${dir === 'receive' ? 'Payment Received' : 'Payment Paid'} (${mode})`, dir === 'pay' ? amt : 0, dir === 'receive' ? amt : 0, mode, String(p.note || '').trim(), req.user.id]
+      );
+      await recalcPartySql(client, party.id);
+
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        shop_id: party.shop_id,
+        channel: party.panel_scope,
+        action_type: dir === 'receive' ? 'PAYMENT_RECEIVED' : 'PAYMENT_PAID',
+        entity_type: 'Payment',
+        entity_id: payRef,
+        severity: 'WARN',
+        before_state: party.name,
+        after_state: `${payRef}: ₹${amt.toFixed(2)} (${mode})`,
+        after_json: { ref: payRef, party: party.name, direction: dir, amount: amt, mode }
+      });
+
+      return payRef;
+    });
+    res.status(201).json({ ok: true, ref });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// User & Role Management (Admin manages Operators; SuperAdmin manages all roles & panels)
+erpRouter.get('/users', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+  try {
+    const r = req.user.role === 'SUPERADMIN'
+      ? await query('SELECT id, username, role, panel_scope, name, title, is_active, created_at FROM users ORDER BY id ASC')
+      : await query("SELECT id, username, role, panel_scope, name, title, is_active, created_at FROM users WHERE role = 'OPERATOR' ORDER BY id ASC");
+    res.json({ users: r.rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+erpRouter.post('/users', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+  try {
+    const p = req.body || {};
+    const username = String(p.username || '').trim().toLowerCase();
+    const password = String(p.password || '').trim();
+    const name = String(p.name || '').trim();
+    const role = String(p.role || 'OPERATOR').toUpperCase();
+    const scope = String(p.panel_scope || 'WHOLESALE').toUpperCase();
+
+    if (!username || !password || !name) {
+      return res.status(400).json({ error: 'Name, username, and password are required.' });
+    }
+    if (!['ADMIN', 'OPERATOR'].includes(role)) {
+      return res.status(400).json({ error: 'Role must be ADMIN or OPERATOR.' });
+    }
+    if (req.user.role !== 'SUPERADMIN' && role !== 'OPERATOR') {
+      return res.status(403).json({ error: 'Only Super Admin can create Admin users.' });
+    }
+
+    const user = await withTx(async client => {
+      const id = `USR-${Date.now().toString().slice(-5)}`;
+      const title = role === 'ADMIN' ? 'Admin' : scope === 'RETAIL' ? 'Retail Staff' : 'Sales Manager';
+      const ins = await client.query(
+        `INSERT INTO users (id, username, password_hash, role, panel_scope, name, title, is_active)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,TRUE)
+         RETURNING id, username, role, panel_scope, name, title, is_active`,
+        [id, username, hashPassword(password), role, scope, name, title]
+      );
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        action_type: 'USER_CREATED',
+        entity_type: 'User',
+        entity_id: id,
+        severity: 'CRITICAL',
+        before_state: 'New Account',
+        after_state: `${username} (${role} · ${scope})`,
+        after_json: ins.rows[0]
+      });
+      return ins.rows[0];
+    });
+    res.status(201).json({ user });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Username already exists.' });
+    next(err);
+  }
+});
+
+erpRouter.put('/users/:id', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+  try {
+    const p = req.body || {};
+    const updated = await withTx(async client => {
+      const curRes = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [req.params.id]);
+      const cur = curRes.rows[0];
+      if (!cur) throw Object.assign(new Error('User not found.'), { status: 404 });
+      if (cur.role === 'SUPERADMIN' && req.user.role !== 'SUPERADMIN') {
+        throw Object.assign(new Error('Access denied.'), { status: 403 });
+      }
+      if (req.user.role !== 'SUPERADMIN' && cur.role !== 'OPERATOR') {
+        throw Object.assign(new Error('Admins can only modify Operator accounts.'), { status: 403 });
+      }
+      const nextActive = typeof p.is_active === 'boolean' ? p.is_active : cur.is_active;
+      const nextPwHash = p.password ? hashPassword(String(p.password)) : cur.password_hash;
+      const upd = await client.query(
+        `UPDATE users SET is_active = $1, password_hash = $2, name = $3
+         WHERE id = $4
+         RETURNING id, username, role, panel_scope, name, title, is_active`,
+        [nextActive, nextPwHash, String(p.name || cur.name).trim(), cur.id]
+      );
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        action_type: 'USER_UPDATED',
+        entity_type: 'User',
+        entity_id: cur.id,
+        severity: 'CRITICAL',
+        before_state: `${cur.username} (active=${cur.is_active})`,
+        after_state: `${cur.username} (active=${nextActive}${p.password ? ', password reset' : ''})`,
+        before_json: { id: cur.id, is_active: cur.is_active },
+        after_json: { id: cur.id, is_active: nextActive, password_changed: Boolean(p.password) }
+      });
+      return upd.rows[0];
+    });
+    res.json({ user: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Notifications API (Both Admin, Operator & SuperAdmin)
+erpRouter.get('/notifications', requireAuth, async (req, res, next) => {
+  try {
+    const r = await query(
+      `SELECT * FROM notifications
+       WHERE target_roles @> $1::jsonb
+       ORDER BY created_at DESC LIMIT 80`,
+      [JSON.stringify([req.user.role])]
+    );
+    res.json({ notifications: r.rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+erpRouter.post('/notifications/:id/read', requireAuth, async (req, res, next) => {
+  try {
+    await query(
+      `UPDATE notifications
+       SET read_by = CASE WHEN read_by @> $1::jsonb THEN read_by ELSE read_by || $1::jsonb END
+       WHERE id = $2`,
+      [JSON.stringify([req.user.id]), req.params.id]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+erpRouter.post('/notifications/read-all', requireAuth, async (req, res, next) => {
+  try {
+    await query(
+      `UPDATE notifications
+       SET read_by = CASE WHEN read_by @> $1::jsonb THEN read_by ELSE read_by || $1::jsonb END
+       WHERE target_roles @> $2::jsonb`,
+      [JSON.stringify([req.user.id]), JSON.stringify([req.user.role])]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/reports — Sales, Purchase & GST HSN Summary Reports (Admin / SuperAdmin)
+erpRouter.get('/reports', requireAuth, requireRole('ADMIN', 'SUPERADMIN'), async (req, res, next) => {
+  try {
+    const from = String(req.query.from || '2000-01-01');
+    const to = String(req.query.to || '2099-12-31');
+    const [salesRes, purRes, hsnRes] = await Promise.all([
+      query(
+        `SELECT id, date, party_name, gst_type, subtotal, total_gst, total, paid, status
+         FROM sales_invoices
+         WHERE date >= $1 AND date <= $2
+         ORDER BY date DESC, id DESC`,
+        [from, to]
+      ),
+      query(
+        `SELECT id, date, supplier_name, supplier_inv_no, gst_type, subtotal, total_gst, total, paid
+         FROM purchases
+         WHERE date >= $1 AND date <= $2
+         ORDER BY date DESC, id DESC`,
+        [from, to]
+      ),
+      query(
+        `SELECT s.hsn, s.gst_rate::numeric AS gst_rate,
+                SUM(s.base_qty)::int AS qty_base,
+                SUM(s.taxable)::numeric AS taxable,
+                SUM(CASE WHEN i.gst_type = 'IGST' THEN 0 ELSE s.gst_amt / 2 END)::numeric AS cgst,
+                SUM(CASE WHEN i.gst_type = 'IGST' THEN 0 ELSE s.gst_amt / 2 END)::numeric AS sgst,
+                SUM(CASE WHEN i.gst_type = 'IGST' THEN s.gst_amt ELSE 0 END)::numeric AS igst,
+                SUM(s.amount)::numeric AS total
+         FROM sales_invoice_items s
+         JOIN sales_invoices i ON i.id = s.invoice_id
+         WHERE i.status = 'POSTED' AND i.date >= $1 AND i.date <= $2
+         GROUP BY s.hsn, s.gst_rate
+         ORDER BY s.gst_rate ASC, s.hsn ASC`,
+        [from, to]
+      )
+    ]);
+
+    res.json({
+      from,
+      to,
+      salesRows: salesRes.rows.map(r => ({
+        ...r,
+        subtotal: Number(r.subtotal),
+        total_gst: Number(r.total_gst),
+        total: Number(r.total),
+        paid: Number(r.paid)
+      })),
+      purchaseRows: purRes.rows.map(r => ({
+        ...r,
+        subtotal: Number(r.subtotal),
+        total_gst: Number(r.total_gst),
+        total: Number(r.total),
+        paid: Number(r.paid)
+      })),
+      hsnSummary: hsnRes.rows.map(r => ({
+        hsn: r.hsn,
+        gst_rate: Number(r.gst_rate),
+        qty_base: Number(r.qty_base),
+        taxable: round2(Number(r.taxable)),
+        cgst: round2(Number(r.cgst)),
+        sgst: round2(Number(r.sgst)),
+        igst: round2(Number(r.igst)),
+        total: round2(Number(r.total))
+      }))
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/superadmin/oversight — Immutable Activity, Before/After Edit Diffs & Anti-Theft Alerts
+erpRouter.get('/superadmin/oversight', requireAuth, requireRole('SUPERADMIN'), async (req, res, next) => {
+  try {
+    const [logsRes, summaryRes] = await Promise.all([
+      query('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 300'),
+      query(
+        `SELECT actor_id, actor_name, actor_role, COUNT(*)::int AS total_actions,
+                COUNT(*) FILTER (WHERE severity IN ('WARN', 'CRITICAL'))::int AS sensitive_edits
+         FROM audit_logs
+         GROUP BY actor_id, actor_name, actor_role
+         ORDER BY sensitive_edits DESC, total_actions DESC`
+      )
+    ]);
+    res.json({ logs: logsRes.rows, actorSummary: summaryRes.rows });
+  } catch (err) {
+    next(err);
+  }
+});

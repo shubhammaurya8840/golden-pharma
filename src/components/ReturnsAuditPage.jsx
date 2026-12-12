@@ -11,7 +11,7 @@ export default function ReturnsAuditPage({
   onSubmitBlindAudit,
   onToast
 }) {
-  const isAdmin = user.role === 'ADMIN';
+  const isAdmin = user.role === 'ADMIN' || user.role === 'SUPERADMIN';
   const [subTab, setSubTab] = useState('returns'); // 'returns' | 'cancel' | 'audit'
 
   // Sales Return State
@@ -24,8 +24,15 @@ export default function ReturnsAuditPage({
   const [retTab, setRetTab] = useState(0);
   const [retReason, setRetReason] = useState('Damaged strip / Retailer return');
 
-  // Cancel Request State
-  const [cancelInvId, setCancelInvId] = useState(postedInvoices[0]?.id || '');
+  // Cancel Request State (blocks duplicate requests for same invoice)
+  const activeCancelMap = new Map(
+    db.cancel_requests
+      .filter(c => c.shop_id === activeShop.shop_id && (c.status === 'PENDING' || c.status === 'APPROVED'))
+      .map(c => [c.doc_id, c])
+  );
+  const eligibleCancelInvoices = postedInvoices.filter(i => !activeCancelMap.has(i.id));
+  const [cancelInvId, setCancelInvId] = useState(eligibleCancelInvoices[0]?.id || '');
+  const selectedCancelInv = eligibleCancelInvoices.find(i => i.id === cancelInvId) || eligibleCancelInvoices[0] || null;
   const [cancelReason, setCancelReason] = useState('');
 
   // Blind Audit State
@@ -74,9 +81,12 @@ export default function ReturnsAuditPage({
 
   function submitCancelReq(e) {
     e.preventDefault();
-    if (!cancelInvId) return;
+    if (!selectedCancelInv) return onToast('No eligible invoice without an active reversal request.', 'err');
+    if (activeCancelMap.has(selectedCancelInv.id)) {
+      return onToast(`Reversal request already exists for ${selectedCancelInv.id}. Duplicate blocked.`, 'err');
+    }
     if (!cancelReason.trim()) return onToast('Mandatory reason is required for reversal requests.', 'err');
-    onCreateCancelRequest(cancelInvId, cancelReason.trim());
+    onCreateCancelRequest(selectedCancelInv.id, cancelReason.trim());
     setCancelReason('');
   }
 
@@ -193,36 +203,71 @@ export default function ReturnsAuditPage({
           <div>
             <h2 className="panel-title">Request Invoice Cancellation</h2>
             <p className="cell-sub">
-              Posted bills cannot be deleted directly. Submit a request with reason for Admin approval.
+              Posted bills cannot be deleted directly. Duplicate requests for the same invoice are blocked automatically.
             </p>
           </div>
 
-          <form onSubmit={submitCancelReq} className="stack-md">
-            <div className="grid-2">
-              <div>
-                <label className="label">Select Posted Sales Invoice</label>
-                <select className="select" value={cancelInvId} onChange={e => setCancelInvId(e.target.value)}>
-                  {postedInvoices.map(i => (
-                    <option key={i.id} value={i.id}>{i.id} — {i.party_name} ({fmtINR(i.total)})</option>
+          {eligibleCancelInvoices.length === 0 ? (
+            <div className="notice notice--ok">
+              All posted invoices either already have a pending/approved reversal request or are cleared.
+            </div>
+          ) : (
+            <form onSubmit={submitCancelReq} className="stack-md">
+              <div className="grid-2">
+                <div>
+                  <label className="label">Select Eligible Sales Invoice</label>
+                  <select className="select" value={selectedCancelInv?.id || ''} onChange={e => setCancelInvId(e.target.value)}>
+                    {eligibleCancelInvoices.map(i => (
+                      <option key={i.id} value={i.id}>{i.id} — {i.party_name} ({fmtINR(i.total)})</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="label">Mandatory Reason</label>
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="e.g. Wrong customer GSTIN / duplicate order"
+                    value={cancelReason}
+                    onChange={e => setCancelReason(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="submit" className="btn btn-primary">Submit Reversal Request</button>
+              </div>
+            </form>
+          )}
+
+          {db.cancel_requests.length > 0 && (
+            <div className="table-wrap" style={{ marginTop: 8 }}>
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>Req #</th>
+                    <th>Invoice</th>
+                    <th>Reason</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {db.cancel_requests.map(cr => (
+                    <tr key={cr.id}>
+                      <td data-label="Req #" className="mono cell-title">{cr.id}</td>
+                      <td data-label="Invoice" className="mono">{cr.doc_id}</td>
+                      <td data-label="Reason">{cr.reason}</td>
+                      <td data-label="Status">
+                        <span className={`badge ${cr.status === 'PENDING' ? 'badge--warn' : cr.status === 'APPROVED' ? 'badge--ok' : 'badge--danger'}`}>
+                          {cr.status}
+                        </span>
+                      </td>
+                    </tr>
                   ))}
-                </select>
-              </div>
-              <div>
-                <label className="label">Mandatory Reason</label>
-                <input
-                  type="text"
-                  className="input"
-                  placeholder="e.g. Wrong customer GSTIN / duplicate order"
-                  value={cancelReason}
-                  onChange={e => setCancelReason(e.target.value)}
-                  required
-                />
-              </div>
+                </tbody>
+              </table>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="submit" className="btn btn-primary">Submit Reversal Request</button>
-            </div>
-          </form>
+          )}
         </div>
       )}
 

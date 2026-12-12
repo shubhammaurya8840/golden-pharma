@@ -13,7 +13,7 @@ export default function PurchasePage({
   onOpenDoc,
   onToast
 }) {
-  if (user.role !== 'ADMIN') {
+  if (user.role !== 'ADMIN' && user.role !== 'SUPERADMIN') {
     return (
       <div className="container">
         <div className="glass-panel panel-pad" style={{ maxWidth: 480, margin: '40px auto', textAlign: 'center' }}>
@@ -125,7 +125,7 @@ export default function PurchasePage({
     return out;
   }
 
-  function importCsvRows() {
+  async function importCsvRows() {
     const lines = csvText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const parsed = [];
     const newMedsToCreate = [];
@@ -192,7 +192,7 @@ export default function PurchasePage({
     }
 
     if (newMedsToCreate.length > 0 && onAddMedicinesBatch) {
-      onAddMedicinesBatch(newMedsToCreate);
+      await onAddMedicinesBatch(newMedsToCreate);
     }
 
     setRows(parsed);

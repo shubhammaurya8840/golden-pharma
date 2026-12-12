@@ -20,7 +20,7 @@ export default function InventoryPage({
   onOpenAddMedicine,
   onOpenEditMedicine
 }) {
-  const isAdmin = user.role === 'ADMIN';
+  const isAdmin = user.role === 'ADMIN' || user.role === 'SUPERADMIN';
   const [view, setView] = useState(initialView || 'batches'); // 'batches' | 'master' | 'ledger' | 'quarantine'
   const [filter, setFilter] = useState('all'); // 'all' | 'low' | 'near' | 'expired'
   const [search, setSearch] = useState('');
@@ -206,7 +206,7 @@ export default function InventoryPage({
                   <tr key={m.id} onClick={() => setInspectMed(m)} style={{ cursor: 'pointer' }}>
                     <td data-label="Medicine">
                       <div className="cell-title" style={{ color: 'var(--accent)' }}>{m.name}</div>
-                      <div className="cell-sub">{m.brand}</div>
+                      <div className="cell-sub">{m.brand}{m.category ? ` · ${m.category}` : ''}</div>
                     </td>
                     <td data-label="Rack" className="mono cell-title">{m.rack_id}</td>
                     <td data-label="Pack" className="mono">

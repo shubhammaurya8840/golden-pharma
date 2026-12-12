@@ -1,0 +1,321 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { TODAY, addDays, fmtINR } from '../utils/pharmaMath';
+import { apiRequest } from '../utils/api';
+import { printElementNode } from '../utils/printDoc';
+import PrintHeader from './PrintHeader';
+
+export default function ReportsPage({ activeShop, onToast }) {
+  const [from, setFrom] = useState(addDays(TODAY, -30));
+  const [to, setTo] = useState(TODAY);
+  const [tab, setTab] = useState('sales'); // 'sales' | 'purchase' | 'gst'
+  const [report, setReport] = useState({ salesRows: [], purchaseRows: [], hsnSummary: [] });
+  const [loading, setLoading] = useState(false);
+  const printRef = useRef(null);
+
+  async function loadReports() {
+    setLoading(true);
+    try {
+      const data = await apiRequest(`/reports?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+      setReport(data);
+    } catch (err) {
+      onToast(err.message, 'err');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadReports();
+  }, [from, to]);
+
+  const postedSales = report.salesRows.filter(r => r.status !== 'REVERSED');
+  const salesTotal = postedSales.reduce((s, r) => s + r.total, 0);
+  const salesTaxable = postedSales.reduce((s, r) => s + r.subtotal, 0);
+  const salesGst = postedSales.reduce((s, r) => s + r.total_gst, 0);
+
+  const purTotal = report.purchaseRows.reduce((s, r) => s + r.total, 0);
+  const purTaxable = report.purchaseRows.reduce((s, r) => s + r.subtotal, 0);
+  const purGst = report.purchaseRows.reduce((s, r) => s + r.total_gst, 0);
+
+  return (
+    <div className="container stack-md">
+      <div className="toolbar">
+        <div className="seg-group">
+          <button type="button" className={`seg-btn ${tab === 'sales' ? 'active' : ''}`} onClick={() => setTab('sales')}>
+            Sales Register ({report.salesRows.length})
+          </button>
+          <button type="button" className={`seg-btn ${tab === 'purchase' ? 'active' : ''}`} onClick={() => setTab('purchase')}>
+            Purchase Register ({report.purchaseRows.length})
+          </button>
+          <button type="button" className={`seg-btn ${tab === 'gst' ? 'active' : ''}`} onClick={() => setTab('gst')}>
+            GST / HSN Summary ({report.hsnSummary.length})
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input type="date" className="input input--sm" style={{ width: 135 }} value={from} onChange={e => setFrom(e.target.value)} />
+          <span className="muted" style={{ fontSize: 12 }}>to</span>
+          <input type="date" className="input input--sm" style={{ width: 135 }} value={to} onChange={e => setTo(e.target.value)} />
+          <button type="button" className="btn btn-glass btn--sm" onClick={() => printElementNode(printRef.current)}>
+            Print Report
+          </button>
+        </div>
+      </div>
+
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <div className="kpi-label">Net Sales (Posted)</div>
+          <div className="kpi-val text-accent">{fmtINR(salesTotal)}</div>
+          <div className="kpi-sub">Taxable {fmtINR(salesTaxable)}</div>
+        </div>
+        <div className="kpi-card">
+          <div className="kpi-label">Output GST</div>
+          <div className="kpi-val">{fmtINR(salesGst)}</div>
+          <div className="kpi-sub">{postedSales.length} invoices</div>
+        </div>
+        <div className="kpi-card">
+          <div className="kpi-label">Total Purchases</div>
+          <div className="kpi-val">{fmtINR(purTotal)}</div>
+          <div className="kpi-sub">Taxable {fmtINR(purTaxable)}</div>
+        </div>
+        <div className="kpi-card">
+          <div className="kpi-label">Input GST Credit</div>
+          <div className="kpi-val text-ok">{fmtINR(purGst)}</div>
+          <div className="kpi-sub">{report.purchaseRows.length} purchase bills</div>
+        </div>
+      </div>
+
+      <div className="glass-panel">
+        <div className="panel-head">
+          <h2 className="panel-title">
+            {tab === 'sales' ? 'Sales Register' : tab === 'purchase' ? 'Purchase Register' : 'GST / HSN Summary'}
+          </h2>
+          {loading && <span className="muted" style={{ fontSize: 12 }}>Loading...</span>}
+        </div>
+        <div className="table-wrap">
+          {tab === 'sales' && (
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Invoice #</th>
+                  <th>Customer</th>
+                  <th>Tax Type</th>
+                  <th className="num">Taxable</th>
+                  <th className="num">GST</th>
+                  <th className="num">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.salesRows.length === 0 ? (
+                  <tr><td colSpan={6} className="empty-cell">No sales in selected date range.</td></tr>
+                ) : (
+                  report.salesRows.map(r => (
+                    <tr key={r.id}>
+                      <td data-label="Invoice #" className="mono cell-title">
+                        {r.id}{' '}
+                        {r.status === 'REVERSED' && <span className="badge badge--danger">REV</span>}
+                        <div className="cell-sub">{r.date}</div>
+                      </td>
+                      <td data-label="Customer">{r.party_name}</td>
+                      <td data-label="GST Type" className="mono">{r.gst_type}</td>
+                      <td data-label="Taxable" className="num">{fmtINR(r.subtotal)}</td>
+                      <td data-label="GST" className="num">{fmtINR(r.total_gst)}</td>
+                      <td data-label="Total" className="num cell-title">{fmtINR(r.total)}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
+
+          {tab === 'purchase' && (
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Purchase #</th>
+                  <th>Supplier</th>
+                  <th>Tax Type</th>
+                  <th className="num">Taxable</th>
+                  <th className="num">Input GST</th>
+                  <th className="num">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.purchaseRows.length === 0 ? (
+                  <tr><td colSpan={6} className="empty-cell">No purchases in selected date range.</td></tr>
+                ) : (
+                  report.purchaseRows.map(r => (
+                    <tr key={r.id}>
+                      <td data-label="Purchase #" className="mono cell-title">
+                        {r.id}
+                        <div className="cell-sub">{r.date} · {r.supplier_inv_no}</div>
+                      </td>
+                      <td data-label="Supplier">{r.supplier_name}</td>
+                      <td data-label="GST Type" className="mono">{r.gst_type}</td>
+                      <td data-label="Taxable" className="num">{fmtINR(r.subtotal)}</td>
+                      <td data-label="Input GST" className="num">{fmtINR(r.total_gst)}</td>
+                      <td data-label="Total" className="num cell-title">{fmtINR(r.total)}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
+
+          {tab === 'gst' && (
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>HSN Code</th>
+                  <th className="num">GST %</th>
+                  <th className="num">Base Qty</th>
+                  <th className="num">Taxable</th>
+                  <th className="num">CGST</th>
+                  <th className="num">SGST</th>
+                  <th className="num">IGST</th>
+                  <th className="num">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.hsnSummary.length === 0 ? (
+                  <tr><td colSpan={8} className="empty-cell">No GST tax lines in selected range.</td></tr>
+                ) : (
+                  report.hsnSummary.map((h, i) => (
+                    <tr key={i}>
+                      <td data-label="HSN" className="mono cell-title">{h.hsn}</td>
+                      <td data-label="GST %" className="num">{h.gst_rate}%</td>
+                      <td data-label="Qty" className="num">{h.qty_base}</td>
+                      <td data-label="Taxable" className="num">{fmtINR(h.taxable)}</td>
+                      <td data-label="CGST" className="num">{fmtINR(h.cgst)}</td>
+                      <td data-label="SGST" className="num">{fmtINR(h.sgst)}</td>
+                      <td data-label="IGST" className="num">{fmtINR(h.igst)}</td>
+                      <td data-label="Total" className="num cell-title">{fmtINR(h.total)}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
+      {/* Unified A4 Report Print Sheet */}
+      <div ref={printRef} className="print-only-sheet invoice-sheet">
+        <PrintHeader
+          shopId={activeShop.shop_id}
+          title={tab === 'sales' ? 'Sales GST Report' : tab === 'purchase' ? 'Purchase GST Report' : 'HSN Tax Summary Report'}
+          docNo={`${from} to ${to}`}
+          date={TODAY}
+        />
+
+        <div className="inv-summary-strip">
+          <div className="inv-summary-box">
+            <div style={{ fontSize: 10, color: '#64748B' }}>Sales Taxable</div>
+            <strong>{fmtINR(salesTaxable)}</strong>
+          </div>
+          <div className="inv-summary-box">
+            <div style={{ fontSize: 10, color: '#64748B' }}>Output GST</div>
+            <strong>{fmtINR(salesGst)}</strong>
+          </div>
+          <div className="inv-summary-box">
+            <div style={{ fontSize: 10, color: '#64748B' }}>Purchase Taxable</div>
+            <strong>{fmtINR(purTaxable)}</strong>
+          </div>
+          <div className="inv-summary-box">
+            <div style={{ fontSize: 10, color: '#64748B' }}>Input GST</div>
+            <strong>{fmtINR(purGst)}</strong>
+          </div>
+        </div>
+
+        {tab === 'sales' && (
+          <table className="inv-table">
+            <thead>
+              <tr>
+                <th>Invoice #</th>
+                <th>Date</th>
+                <th>Customer</th>
+                <th>Mode</th>
+                <th className="num">Taxable</th>
+                <th className="num">GST</th>
+                <th className="num">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.salesRows.map(r => (
+                <tr key={r.id}>
+                  <td className="mono">{r.id} {r.status === 'REVERSED' ? '(REV)' : ''}</td>
+                  <td>{r.date}</td>
+                  <td>{r.party_name}</td>
+                  <td>{r.gst_type}</td>
+                  <td className="num">{fmtINR(r.subtotal)}</td>
+                  <td className="num">{fmtINR(r.total_gst)}</td>
+                  <td className="num">{fmtINR(r.total)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        {tab === 'purchase' && (
+          <table className="inv-table">
+            <thead>
+              <tr>
+                <th>Pur #</th>
+                <th>Date</th>
+                <th>Supplier</th>
+                <th>Sup Inv</th>
+                <th className="num">Taxable</th>
+                <th className="num">GST</th>
+                <th className="num">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.purchaseRows.map(r => (
+                <tr key={r.id}>
+                  <td className="mono">{r.id}</td>
+                  <td>{r.date}</td>
+                  <td>{r.supplier_name}</td>
+                  <td className="mono">{r.supplier_inv_no}</td>
+                  <td className="num">{fmtINR(r.subtotal)}</td>
+                  <td className="num">{fmtINR(r.total_gst)}</td>
+                  <td className="num">{fmtINR(r.total)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        {tab === 'gst' && (
+          <table className="inv-table">
+            <thead>
+              <tr>
+                <th>HSN</th>
+                <th className="num">GST%</th>
+                <th className="num">Qty Base</th>
+                <th className="num">Taxable</th>
+                <th className="num">CGST</th>
+                <th className="num">SGST</th>
+                <th className="num">IGST</th>
+                <th className="num">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.hsnSummary.map((h, i) => (
+                <tr key={i}>
+                  <td className="mono">{h.hsn}</td>
+                  <td className="num">{h.gst_rate}%</td>
+                  <td className="num">{h.qty_base}</td>
+                  <td className="num">{fmtINR(h.taxable)}</td>
+                  <td className="num">{fmtINR(h.cgst)}</td>
+                  <td className="num">{fmtINR(h.sgst)}</td>
+                  <td className="num">{fmtINR(h.igst)}</td>
+                  <td className="num">{fmtINR(h.total)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}

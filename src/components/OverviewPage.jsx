@@ -11,7 +11,7 @@ export default function OverviewPage({
   onOpenDoc,
   onOpenPayment
 }) {
-  const isAdmin = user.role === 'ADMIN';
+  const isAdmin = user.role === 'ADMIN' || user.role === 'SUPERADMIN';
   const [histMode, setHistMode] = useState('sales'); // 'sales' | 'purchases'
   const shopBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id);
   const shopInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id && i.status !== 'REVERSED');

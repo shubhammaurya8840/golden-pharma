@@ -13,7 +13,7 @@ export default function PartiesKhataPage({
   onSendOverdueReminder,
   onToast
 }) {
-  const isAdmin = user.role === 'ADMIN';
+  const isAdmin = user.role === 'ADMIN' || user.role === 'SUPERADMIN';
   const [filter, setFilter] = useState('all'); // 'all' | 'Customer' | 'Supplier' | 'overdue'
   const [search, setSearch] = useState('');
   const [drawerPartyId, setDrawerPartyId] = useState(null);
@@ -167,9 +167,11 @@ export default function PartiesKhataPage({
           <button type="button" className={`pill-btn ${filter === 'Customer' ? 'active' : ''}`} onClick={() => setFilter('Customer')}>
             Customers ({db.parties.filter(p => p.type === 'Customer').length})
           </button>
-          <button type="button" className={`pill-btn ${filter === 'Supplier' ? 'active' : ''}`} onClick={() => setFilter('Supplier')}>
-            Suppliers ({db.parties.filter(p => p.type === 'Supplier').length})
-          </button>
+          {isAdmin && (
+            <button type="button" className={`pill-btn ${filter === 'Supplier' ? 'active' : ''}`} onClick={() => setFilter('Supplier')}>
+              Suppliers ({db.parties.filter(p => p.type === 'Supplier').length})
+            </button>
+          )}
           <button type="button" className={`pill-btn ${filter === 'overdue' ? 'active' : ''}`} onClick={() => setFilter('overdue')}>
             15-Day Overdue ({overdueInvoices.length})
           </button>

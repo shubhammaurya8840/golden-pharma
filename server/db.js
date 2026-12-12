@@ -1,0 +1,67 @@
+import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+
+const { Pool } = pg;
+
+const connStr = process.env.DATABASE_URL;
+if (!connStr) {
+  throw new Error('DATABASE_URL environment variable is required for PostgreSQL connection.');
+}
+
+const isLocal = connStr.includes('localhost') || connStr.includes('127.0.0.1');
+
+export const pool = new Pool({
+  connectionString: connStr,
+  ssl: isLocal ? false : { rejectUnauthorized: false },
+  max: 10,
+  idleTimeoutMillis: 30000
+});
+
+export async function query(text, params = []) {
+  return pool.query(text, params);
+}
+
+export async function withTx(fn) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch (_) {}
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function nextCounter(client, shopId, key, defaultStart = 1) {
+  const res = await client.query(
+    `INSERT INTO doc_counters (shop_id, counter_key, val)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (shop_id, counter_key)
+     DO UPDATE SET val = doc_counters.val + 1
+     RETURNING val`,
+    [shopId, key, defaultStart]
+  );
+  return Number(res.rows[0].val);
+}
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+let initPromise = null;
+
+export async function ensureSchema() {
+  if (!initPromise) {
+    initPromise = (async () => {
+      const schemaSql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
+      await pool.query(schemaSql);
+    })();
+  }
+  return initPromise;
+}
