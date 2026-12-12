@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { fmtINR, round2, toBaseTablets } from '../utils/pharmaMath';
+import { fmtINR, round2, toBaseTablets, toStrips } from '../utils/pharmaMath';
 import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function ReturnsAuditPage({
@@ -49,7 +49,6 @@ export default function ReturnsAuditPage({
   const [retItemIdx, setRetItemIdx] = useState(0);
   const [retCtn, setRetCtn] = useState(0);
   const [retStr, setRetStr] = useState(1);
-  const [retTab, setRetTab] = useState(0);
   const [retReason, setRetReason] = useState('Damaged strip / Retailer return');
 
   // Cancel Request State (blocks duplicate requests for same invoice)
@@ -65,7 +64,9 @@ export default function ReturnsAuditPage({
 
   const retLine = selectedInv?.items?.[retItemIdx] || selectedInv?.items?.[0];
   const retMed = retLine ? db.medicines.find(m => m.id === retLine.medicine_id) : null;
-  const retBaseQty = retMed ? toBaseTablets(retMed, retCtn, retStr, retTab) : 0;
+  const retBaseQty = retMed ? toBaseTablets(retMed, retCtn, retStr, 0) : 0;
+  const retStripsQty = retMed ? toStrips(retBaseQty, retMed) : 0;
+  const retMaxStrips = retMed && retLine ? toStrips(retLine.remainingBase, retMed) : 0;
   const retUnitEff = retLine ? retLine.rate_per_base * (1 - (retLine.disc_pct || 0) / 100) : 0;
   const retTaxable = round2(retBaseQty * retUnitEff);
   const retGst = round2(retTaxable * ((retLine?.gst_rate || 0) / 100));
@@ -88,7 +89,7 @@ export default function ReturnsAuditPage({
     if (!selectedInv || !retLine || !retMed) return;
     if (retBaseQty <= 0) return onToast('Enter valid return quantity.', 'err');
     if (retBaseQty > retLine.remainingBase) {
-      return onToast(`Cannot return more than remaining billed qty (${retLine.remainingBase} ${retMed.base_unit}s).`, 'err');
+      return onToast(`Cannot return more than ${retMaxStrips} Strips left on this bill.`, 'err');
     }
     if (!retReason.trim()) return onToast('Enter a reason for the sales return.', 'err');
 
@@ -110,7 +111,6 @@ export default function ReturnsAuditPage({
     });
     setRetCtn(0);
     setRetStr(0);
-    setRetTab(0);
   }
 
   function submitCancelReq(e) {
@@ -166,33 +166,34 @@ export default function ReturnsAuditPage({
                   <div>
                     <label className="label">Billed Line Item (Batch &amp; Rate Locked)</label>
                     <select className="select" value={retItemIdx} onChange={e => setRetItemIdx(Number(e.target.value))}>
-                      {(selectedInv?.items || []).map((it, idx) => (
-                        <option key={idx} value={idx}>
-                          {it.medicine_name} · Batch {it.batch_no} ({it.remainingBase} base left @ {fmtINR(it.rate_per_base)}/tab)
-                        </option>
-                      ))}
+                      {(selectedInv?.items || []).map((it, idx) => {
+                        const med = db.medicines.find(m => m.id === it.medicine_id);
+                        const remStr = med ? toStrips(it.remainingBase, med) : it.remainingBase;
+                        const rateStr = med ? round2(it.rate_per_base * (med.tabs_per_strip || 1)) : it.rate_per_base;
+                        return (
+                          <option key={idx} value={idx}>
+                            {it.medicine_name} · Batch {it.batch_no} ({remStr} Str left @ {fmtINR(rateStr)}/Str)
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
                 </div>
 
                 {retLine && retMed && (
-                  <div className="grid-4">
+                  <div className="grid-3">
                     <div>
-                      <label className="label">Return Cartons (1C={retMed.strips_per_box}S)</label>
+                      <label className="label">Return Cartons (1C = {retMed.strips_per_box} Str)</label>
                       <input type="number" min="0" className="input num" value={retCtn} onChange={e => setRetCtn(Number(e.target.value) || 0)} />
                     </div>
                     <div>
-                      <label className="label">Return Strips (1S={retMed.tabs_per_strip})</label>
+                      <label className="label">Return Strips</label>
                       <input type="number" min="0" className="input num" value={retStr} onChange={e => setRetStr(Number(e.target.value) || 0)} />
-                    </div>
-                    <div>
-                      <label className="label">Return {retMed.base_unit}s</label>
-                      <input type="number" min="0" className="input num" value={retTab} onChange={e => setRetTab(Number(e.target.value) || 0)} />
                     </div>
                     <div className="glass-well" style={{ padding: '8px 12px' }}>
                       <div className="cell-sub">Pending Credit Value</div>
                       <strong className="text-accent" style={{ fontSize: 15 }}>{fmtINR(retTotalCredit)}</strong>
-                      <div className="cell-sub">{retBaseQty} / {retLine.remainingBase} max {retMed.base_unit}s</div>
+                      <div className="cell-sub">{retStripsQty} / {retMaxStrips} max Strips</div>
                     </div>
                   </div>
                 )}
@@ -231,7 +232,10 @@ export default function ReturnsAuditPage({
                   {retPg.pageItems.length === 0 ? (
                     <tr><td colSpan={6} className="empty-cell">No sales returns submitted yet.</td></tr>
                   ) : (
-                    retPg.pageItems.map(r => (
+                    retPg.pageItems.map(r => {
+                      const med = db.medicines.find(m => m.id === r.medicine_id);
+                      const qtyStr = med ? toStrips(r.qty_base, med) : round2(r.qty_base / 10);
+                      return (
                       <tr key={r.id}>
                         <td data-label="Return #">
                           <div className="mono cell-title">{r.id}</div>
@@ -245,7 +249,7 @@ export default function ReturnsAuditPage({
                           <div className="cell-title">{r.medicine_name}</div>
                           <div className="cell-sub mono">{r.batch_no}</div>
                         </td>
-                        <td data-label="Qty" className="num cell-title">{r.qty_base}</td>
+                        <td data-label="Qty" className="num cell-title">{qtyStr} Str</td>
                         <td data-label="Credit" className="num">{fmtINR(r.credit_amount)}</td>
                         <td data-label="Status">
                           <span className={`badge ${r.qStatus === 'APPROVED_RESTOCK' ? 'badge--ok' : r.qStatus === 'REJECTED_SCRAP' ? 'badge--danger' : 'badge--warn'}`}>
@@ -257,7 +261,8 @@ export default function ReturnsAuditPage({
                           </span>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>

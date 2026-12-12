@@ -325,21 +325,22 @@ inventoryRouter.post(
         );
         const row = ins.rows[0];
 
-        const openCartons = Math.max(0, Math.floor(Number(p.opening_cartons) || 0));
-        const openStrips = Math.max(0, Math.floor(Number(p.opening_strips) || 0));
+        const addCartons = Math.max(0, Math.floor(Number(p.cartons ?? p.opening_cartons) || 0));
+        const addStrips = Math.max(0, Math.floor(Number(p.strips ?? p.opening_strips) || 0));
         const stockInfo = await addStockAndOptionalSupplierPurchaseTx(client, {
           user: req.user,
           med: row,
-          batchNo: p.opening_batch_no,
+          batchNo: p.batch_no || p.opening_batch_no,
           expiryDate: String(p.expiry_date || '').trim(),
-          cartons: openCartons,
-          strips: openStrips,
+          cartons: addCartons,
+          strips: addStrips,
           purchaseRatePerStrip: p.purchase_rate_per_strip,
           ptsPerBase: p.pts_per_base,
           supplierId: String(p.supplier_id || '').trim(),
-          defaultRefDoc: 'OPENING-STOCK'
+          defaultRefDoc: 'BATCH-STOCK'
         });
-        const totalOpenBase = stockInfo?.totalAddBase || 0;
+        const totalAddedBase = stockInfo?.totalAddBase || 0;
+        const totalAddedStrips = round2(totalAddedBase / Math.max(1, Number(row.tabs_per_strip) || 1));
 
         await writeAuditAndNotify(client, {
           user: req.user,
@@ -348,8 +349,8 @@ inventoryRouter.post(
           entity_id: row.id,
           severity: 'WARN',
           before_state: 'New Medicine',
-          after_state: `${row.name} (PTR ₹${row.ptr_per_strip}${totalOpenBase > 0 ? `, Opening ${totalOpenBase} ${row.base_unit}s${stockInfo.supplierName ? ` · ${stockInfo.supplierName}` : ''}` : ''})`,
-          after_json: { ...row, opening_base: totalOpenBase, ref_doc: stockInfo?.refDoc || '' }
+          after_state: `${row.name} (PTR ₹${row.ptr_per_strip}${totalAddedStrips > 0 ? `, +${totalAddedStrips} Strips${stockInfo.supplierName ? ` · ${stockInfo.supplierName}` : ''}` : ''})`,
+          after_json: { ...row, added_strips: totalAddedStrips, ref_doc: stockInfo?.refDoc || '' }
         });
         return row;
       });
@@ -372,11 +373,11 @@ inventoryRouter.post(
       const medId = String(p.medicine_id || '').trim();
       const batchNo = String(p.batch_no || '').trim().toUpperCase();
       const expiryDate = String(p.expiry_date || '').trim();
-      const addCartons = Math.max(0, Math.floor(Number(p.sealed_cartons) || 0));
-      const addStrips = Math.max(0, Math.floor(Number(p.open_strips) || 0));
+      const addCartons = Math.max(0, Math.floor(Number(p.cartons ?? p.sealed_cartons) || 0));
+      const addStrips = Math.max(0, Math.floor(Number(p.strips ?? p.open_strips) || 0));
 
       if (!medId || !batchNo || !expiryDate || (addCartons === 0 && addStrips === 0)) {
-        return res.status(400).json({ error: 'Medicine, batch number, expiry date, and positive quantity are required.' });
+        return res.status(400).json({ error: 'Medicine, batch number, expiry date, and positive cartons/strips are required.' });
       }
 
       const batch = await withTx(async client => {
@@ -394,8 +395,9 @@ inventoryRouter.post(
           purchaseRatePerStrip: p.purchase_rate_per_strip,
           ptsPerBase: p.pts_per_base,
           supplierId: String(p.supplier_id || '').trim(),
-          defaultRefDoc: 'DIRECT-STOCK'
+          defaultRefDoc: 'BATCH-STOCK'
         });
+        const addedStrips = round2(stockInfo.totalAddBase / Math.max(1, Number(med.tabs_per_strip) || 1));
 
         await writeAuditAndNotify(client, {
           user: req.user,
@@ -404,13 +406,13 @@ inventoryRouter.post(
           entity_id: stockInfo.target.id,
           severity: 'WARN',
           before_state: `${med.name} (${stockInfo.finalBatchNo})`,
-          after_state: `+${stockInfo.totalAddBase} ${med.base_unit}s (Exp ${expiryDate}${stockInfo.supplierName ? ` · ${stockInfo.supplierName}` : ''})`,
+          after_state: `+${addedStrips} Strips added (Exp ${expiryDate}${stockInfo.supplierName ? ` · ${stockInfo.supplierName}` : ''})`,
           after_json: {
             batch_id: stockInfo.target.id,
             medicine: med.name,
             batch_no: stockInfo.finalBatchNo,
             expiry_date: expiryDate,
-            added_base: stockInfo.totalAddBase,
+            added_strips: addedStrips,
             ref_doc: stockInfo.refDoc
           }
         });

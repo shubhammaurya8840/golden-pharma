@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { getTodayStr, fmtINR, round2 } from '../utils/pharmaMath';
+import { getTodayStr, fmtINR, round2, toStrips } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
 import PaginationBar, { usePagination } from './PaginationBar';
 
@@ -450,7 +450,7 @@ export default function ClosingsControlPage({
                     <th>Return / Invoice</th>
                     <th>Customer</th>
                     <th>Medicine &amp; Batch</th>
-                    <th className="num">Qty (Base)</th>
+                    <th className="num">Qty (Strips)</th>
                     <th className="num">Credit Hold</th>
                     <th>Status</th>
                     <th className="num">Action</th>
@@ -460,7 +460,10 @@ export default function ClosingsControlPage({
                   {qrnPg.pageItems.length === 0 ? (
                     <tr><td colSpan={7} className="empty-cell">No quarantine returns awaiting inspection.</td></tr>
                   ) : (
-                    qrnPg.pageItems.map(q => (
+                    qrnPg.pageItems.map(q => {
+                      const med = db.medicines.find(m => m.id === q.medicine_id);
+                      const qtyStr = med ? toStrips(q.qty_base, med) : round2(q.qty_base / 10);
+                      return (
                       <tr key={q.id}>
                         <td data-label="Return / Inv" className="mono cell-title">
                           {q.return_id}
@@ -475,7 +478,7 @@ export default function ClosingsControlPage({
                           <div className="cell-title">{q.medicine_name}</div>
                           <div className="cell-sub mono">{q.batch_no} · {q.reason}</div>
                         </td>
-                        <td data-label="Qty" className="num cell-title">{q.qty_base}</td>
+                        <td data-label="Qty" className="num cell-title">{qtyStr} Str</td>
                         <td data-label="Credit" className="num">{fmtMoney(q.credit_amount)}</td>
                         <td data-label="Status">
                           <span className={`badge ${q.status === 'QUARANTINE' ? 'badge--warn' : q.status === 'APPROVED_RESTOCK' ? 'badge--ok' : 'badge--danger'}`}>
@@ -497,7 +500,8 @@ export default function ClosingsControlPage({
                           )}
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>

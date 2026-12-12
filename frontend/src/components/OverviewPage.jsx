@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { getTodayStr, daysUntil, fmtINR, getBatchTotalBase, getExpiryStatus, isDLExpired, round2 } from '../utils/pharmaMath';
+import { getTodayStr, daysUntil, fmtINR, getBatchTotalBase, getExpiryStatus, isDLExpired, round2, toStrips } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
 
 export default function OverviewPage({
@@ -23,9 +23,8 @@ export default function OverviewPage({
   const shopInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id && i.status !== 'REVERSED');
   const shopPurchases = db.purchases.filter(p => p.shop_id === activeShop.shop_id);
 
-  let totalSaleableBase = 0;
+  let totalSaleableStrips = 0;
   let totalCostValue = 0;
-  let sealedCartonsTotal = 0;
   const expiryAlerts = [];
 
   shopBatches.forEach(b => {
@@ -35,11 +34,10 @@ export default function OverviewPage({
     const st = getExpiryStatus(b.expiry_date);
 
     if (base > 0 && (st.code === 'EXPIRED' || st.code === 'NEAR')) {
-      expiryAlerts.push({ batch: b, med, base, st });
+      expiryAlerts.push({ batch: b, med, strips: toStrips(base, med), st });
     }
     if (st.code !== 'EXPIRED' && base > 0) {
-      totalSaleableBase += base;
-      sealedCartonsTotal += b.sealed_cartons;
+      totalSaleableStrips = round2(totalSaleableStrips + toStrips(base, med));
       totalCostValue = round2(totalCostValue + base * (b.cost_per_base || 0));
     }
   });
@@ -109,7 +107,7 @@ export default function OverviewPage({
       <div className="kpi-grid">
         <div className="kpi-card">
           <div className="kpi-label">Stock Available</div>
-          <div className="kpi-val">{totalSaleableBase.toLocaleString('en-IN')} <span style={{ fontSize: 12, fontWeight: 500 }} className="muted">Tabs/Caps</span></div>
+          <div className="kpi-val">{totalSaleableStrips.toLocaleString('en-IN')} <span style={{ fontSize: 12, fontWeight: 500 }} className="muted">Strips</span></div>
           <div className="kpi-sub">
             {isAdmin
               ? `${db.medicines.length} Medicines · Cost ${fmtINR(totalCostValue)}`
@@ -283,7 +281,7 @@ export default function OverviewPage({
                 <tr>
                   <th>Medicine / Rack</th>
                   <th>Batch</th>
-                  <th>Stock (Base)</th>
+                  <th>Stock</th>
                   <th className="num">Status</th>
                 </tr>
               </thead>
@@ -292,14 +290,14 @@ export default function OverviewPage({
                   <tr><td colSpan={4} className="empty-cell">All batches and stock levels are healthy.</td></tr>
                 ) : (
                   <>
-                    {expiryAlerts.map(({ batch, med, base, st }) => (
+                    {expiryAlerts.map(({ batch, med, strips, st }) => (
                       <tr key={batch.id}>
                         <td data-label="Medicine">
                           <div className="cell-title">{med.name}</div>
                           <div className="cell-sub mono">{med.rack_id} · Exp {batch.expiry_date}</div>
                         </td>
                         <td data-label="Batch" className="mono">{batch.batch_no}</td>
-                        <td data-label="Stock" className="num">{base}</td>
+                        <td data-label="Stock" className="num">{strips} Str</td>
                         <td data-label="Status" className="num"><span className={`badge ${st.badge}`}>{st.label}</span></td>
                       </tr>
                     ))}
@@ -307,7 +305,7 @@ export default function OverviewPage({
                       <tr key={med.id}>
                         <td data-label="Medicine">
                           <div className="cell-title">{med.name}</div>
-                          <div className="cell-sub mono">{med.rack_id} · Min {med.min_base_qty} {med.base_unit}s</div>
+                          <div className="cell-sub mono">{med.rack_id} · Min {toStrips(med.min_base_qty, med)} Str</div>
                         </td>
                         <td data-label="Batch" className="muted">All Batches</td>
                         <td data-label="Stock" className="num text-warn">Low</td>

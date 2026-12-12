@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { getTodayStr, daysUntil, fmtINR, formatBaseBreakdown, isDLExpired, round2 } from '../utils/pharmaMath';
+import { getTodayStr, daysUntil, fmtINR, formatStripQty, isDLExpired, round2, toStrips } from '../utils/pharmaMath';
 import { printElementNode } from '../utils/printDoc';
 import { hasPerm } from '../utils/permissions';
 import PrintHeader from './PrintHeader';
@@ -363,7 +363,6 @@ export default function PartiesKhataPage({
                   <strong>
                     {drawerStats.totalStrips} Str{drawerStats.totalFreeStrips > 0 ? ` (+${drawerStats.totalFreeStrips}F)` : ''}
                   </strong>
-                  <div className="cell-sub">{drawerStats.totalBaseUnits} Base</div>
                 </div>
                 <div className="glass-well" style={{ padding: '10px 12px' }}>
                   <div className="cell-sub">Net {drawerStats.isCust ? 'Receivable' : 'Payable'}</div>
@@ -393,36 +392,34 @@ export default function PartiesKhataPage({
               {drawerTab === 'medicines' && (
                 <div className="table-well">
                   <table className="tbl">
-                    <thead>
-                      <tr>
-                        <th>Medicine</th>
-                        <th>Batches</th>
-                        <th className="num">{drawerStats.isCust ? 'Qty (Ctn·Str·Tab)' : 'Paid + Free Str'}</th>
-                        <th className="num">Base Units</th>
-                        <th className="num">Total Value</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(() => {
-                        const meds = buildMedicineBreakdown(drawerParty, drawerStats);
-                        if (meds.length === 0) {
-                          return <tr><td colSpan={5} className="empty-cell">No medicines transacted with this party yet.</td></tr>;
-                        }
-                        return meds.map((m, idx) => (
-                          <tr key={idx}>
-                            <td data-label="Medicine" className="cell-title">{m.name}<div className="cell-sub">{m.billCount} line(s)</div></td>
-                            <td data-label="Batches" className="mono secondary">{[...m.batches].join(', ')}</td>
-                            <td data-label="Qty" className="num mono">
-                              {drawerStats.isCust
-                                ? (m.med ? formatBaseBreakdown(m.baseQty, m.med) : `${m.strips} Str`)
-                                : `${m.strips} Paid${m.freeStrips > 0 ? ` + ${m.freeStrips} Free` : ''}`}
-                            </td>
-                            <td data-label="Base" className="num">{m.baseQty}</td>
-                            <td data-label="Total" className="num cell-title">{fmtINR(m.totalAmount)}</td>
-                          </tr>
-                        ));
-                      })()}
-                    </tbody>
+                      <thead>
+                        <tr>
+                          <th>Medicine</th>
+                          <th>Batches</th>
+                          <th className="num">{drawerStats.isCust ? 'Quantity' : 'Paid + Free Str'}</th>
+                          <th className="num">Total Value</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(() => {
+                          const meds = buildMedicineBreakdown(drawerParty, drawerStats);
+                          if (meds.length === 0) {
+                            return <tr><td colSpan={4} className="empty-cell">No medicines transacted with this party yet.</td></tr>;
+                          }
+                          return meds.map((m, idx) => (
+                            <tr key={idx}>
+                              <td data-label="Medicine" className="cell-title">{m.name}<div className="cell-sub">{m.billCount} line(s)</div></td>
+                              <td data-label="Batches" className="mono secondary">{[...m.batches].join(', ')}</td>
+                              <td data-label="Qty" className="num mono">
+                                {drawerStats.isCust
+                                  ? `${toStrips(m.baseQty, m.med)} Str (${m.med ? formatStripQty(m.baseQty, m.med) : `${m.strips} Str`})`
+                                  : `${m.strips} Paid${m.freeStrips > 0 ? ` + ${m.freeStrips} Free` : ''} Str`}
+                              </td>
+                              <td data-label="Total" className="num cell-title">{fmtINR(m.totalAmount)}</td>
+                            </tr>
+                          ));
+                        })()}
+                      </tbody>
                   </table>
                 </div>
               )}
@@ -457,8 +454,8 @@ export default function PartiesKhataPage({
                                   <strong>{it.medicine_name}</strong>{' '}
                                   <span className="mono secondary">
                                     {drawerStats.isCust
-                                      ? `(${it.cartons}C·${it.strips}S·${it.tabs}T · ${it.batch_no})`
-                                      : `(${it.received_strips}+${it.free_strips || 0}F Str · ${it.batch_no})`}
+                                      ? `${it.cartons}C·${it.strips}S · ${it.batch_no}`
+                                      : `${it.received_strips}+${it.free_strips || 0}F Str · ${it.batch_no}`}
                                   </span>
                                 </div>
                               ))}
@@ -552,7 +549,7 @@ export default function PartiesKhataPage({
                               ? { ...linkedPurchase, docType: 'PURCHASE' }
                               : null;
                           const itemSummary = linkedSale
-                            ? linkedSale.items.map(it => `${it.medicine_name} (${it.cartons}C·${it.strips}S·${it.tabs}T · ${it.batch_no})`).join(', ')
+                            ? linkedSale.items.map(it => `${it.medicine_name} (${it.cartons}C·${it.strips}S · ${it.batch_no})`).join(', ')
                             : linkedPurchase
                               ? linkedPurchase.items.map(it => `${it.medicine_name} (${it.received_strips}+${it.free_strips || 0}F Str · ${it.batch_no})`).join(', ')
                               : '';
@@ -661,36 +658,34 @@ export default function PartiesKhataPage({
                 const meds = buildMedicineBreakdown(drawerParty, drawerStats);
                 return (
                   <table className="inv-table">
-                    <thead>
-                      <tr>
-                        <th>#</th>
-                        <th>Medicine</th>
-                        <th>Batches</th>
-                        <th className="num">Quantity</th>
-                        <th className="num">Base Units</th>
-                        <th className="num">Total Value</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {meds.length === 0 ? (
-                        <tr><td colSpan={6} style={{ textAlign: 'center' }}>No medicine records.</td></tr>
-                      ) : (
-                        meds.map((m, idx) => (
-                          <tr key={idx}>
-                            <td>{idx + 1}</td>
-                            <td style={{ fontWeight: 600 }}>{m.name}</td>
-                            <td className="mono">{[...m.batches].join(', ')}</td>
-                            <td className="num mono">
-                              {drawerStats.isCust
-                                ? (m.med ? formatBaseBreakdown(m.baseQty, m.med) : `${m.strips} Str`)
-                                : `${m.strips} Paid${m.freeStrips > 0 ? ` + ${m.freeStrips} Free` : ''}`}
-                            </td>
-                            <td className="num">{m.baseQty}</td>
-                            <td className="num" style={{ fontWeight: 700 }}>{fmtINR(m.totalAmount)}</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>Medicine</th>
+                          <th>Batches</th>
+                          <th className="num">Quantity</th>
+                          <th className="num">Total Value</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {meds.length === 0 ? (
+                          <tr><td colSpan={5} style={{ textAlign: 'center' }}>No medicine records.</td></tr>
+                        ) : (
+                          meds.map((m, idx) => (
+                            <tr key={idx}>
+                              <td>{idx + 1}</td>
+                              <td style={{ fontWeight: 600 }}>{m.name}</td>
+                              <td className="mono">{[...m.batches].join(', ')}</td>
+                              <td className="num mono">
+                                {drawerStats.isCust
+                                  ? `${toStrips(m.baseQty, m.med)} Str (${m.med ? formatStripQty(m.baseQty, m.med) : `${m.strips} Str`})`
+                                  : `${m.strips} Paid${m.freeStrips > 0 ? ` + ${m.freeStrips} Free` : ''} Str`}
+                              </td>
+                              <td className="num" style={{ fontWeight: 700 }}>{fmtINR(m.totalAmount)}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
                   </table>
                 );
               })()}
@@ -719,7 +714,7 @@ export default function PartiesKhataPage({
                                 {it.medicine_name}{' '}
                                 <span className="mono">
                                   ({drawerStats.isCust
-                                    ? `${it.cartons}C·${it.strips}S·${it.tabs}T · ${it.batch_no}`
+                                    ? `${it.cartons}C·${it.strips}S · ${it.batch_no}`
                                     : `${it.received_strips}+${it.free_strips || 0}F Str · ${it.batch_no}`})
                                 </span>
                               </div>

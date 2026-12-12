@@ -74,6 +74,22 @@ export function splitOpenBase(openBaseQty, tabsPerStrip) {
   };
 }
 
+export function toStrips(totalBase, med) {
+  const tps = Math.max(1, Number(med?.tabs_per_strip) || 1);
+  return round2(Math.max(0, Number(totalBase) || 0) / tps);
+}
+
+export function formatStripQty(totalBase, med) {
+  const tps = Math.max(1, Number(med?.tabs_per_strip) || 1);
+  const spb = Math.max(1, Number(med?.strips_per_box) || 1);
+  const totalStrips = round2(Math.max(0, Number(totalBase) || 0) / tps);
+  const cartons = Math.floor(totalStrips / spb);
+  const remStrips = round2(totalStrips - cartons * spb);
+  if (cartons > 0 && remStrips > 0) return `${cartons} Ctn · ${remStrips} Str`;
+  if (cartons > 0) return `${cartons} Ctn (${totalStrips} Str)`;
+  return `${totalStrips} Str`;
+}
+
 export function formatBaseBreakdown(totalBase, med) {
   const tpc = tabsPerCarton(med);
   const tps = Math.max(1, Number(med.tabs_per_strip) || 1);

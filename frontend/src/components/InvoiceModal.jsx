@@ -1,10 +1,10 @@
 import React, { useRef } from 'react';
 import { SHOPS } from '../data/seedData';
-import { amountInWordsINR, fmtINR, round2 } from '../utils/pharmaMath';
+import { amountInWordsINR, fmtINR, round2, toStrips } from '../utils/pharmaMath';
 import { printElementNode } from '../utils/printDoc';
 import PrintHeader from './PrintHeader';
 
-export default function InvoiceModal({ doc, parties, onClose }) {
+export default function InvoiceModal({ doc, parties, medicines = [], onClose }) {
   const sheetRef = useRef(null);
   if (!doc) return null;
   const isSale = doc.docType === 'SALE';
@@ -82,9 +82,9 @@ export default function InvoiceModal({ doc, parties, onClose }) {
                 <th>Batch / Exp</th>
                 {isSale ? (
                   <>
-                    <th className="num">Ctn / Str / Tab</th>
-                    <th className="num">Base Tabs</th>
-                    <th className="num">Rate/Tab</th>
+                    <th className="num">Ctn / Str</th>
+                    <th className="num">Total Str</th>
+                    <th className="num">Rate/Str</th>
                   </>
                 ) : (
                   <>
@@ -106,13 +106,19 @@ export default function InvoiceModal({ doc, parties, onClose }) {
                   <td style={{ fontWeight: 600 }}>{it.medicine_name}</td>
                   <td className="mono">{it.hsn || '30049099'}</td>
                   <td className="mono">{it.batch_no} / {it.expiry_date}</td>
-                  {isSale ? (
-                    <>
-                      <td className="num mono">{it.cartons}C · {it.strips}S · {it.tabs}T</td>
-                      <td className="num">{it.base_qty}</td>
-                      <td className="num">{fmtINR(it.rate_per_base)}</td>
-                    </>
-                  ) : (
+                  {isSale ? (() => {
+                    const med = medicines.find(m => m.id === it.medicine_id);
+                    const tps = Math.max(1, Number(med?.tabs_per_strip) || 10);
+                    const totStr = med ? toStrips(it.base_qty, med) : round2(Number(it.base_qty || 0) / tps);
+                    const ratePerStr = round2(Number(it.rate_per_base || 0) * tps);
+                    return (
+                      <>
+                        <td className="num mono">{it.cartons}C · {it.strips}S</td>
+                        <td className="num">{totStr} Str</td>
+                        <td className="num">{fmtINR(ratePerStr)}</td>
+                      </>
+                    );
+                  })() : (
                     <>
                       <td className="num">{it.ordered_strips}</td>
                       <td className="num">{it.received_strips}</td>
@@ -133,8 +139,8 @@ export default function InvoiceModal({ doc, parties, onClose }) {
             <div style={{ fontSize: 11, color: '#475569', maxWidth: 420 }}>
               {isSale ? (
                 <div style={{ color: '#0F172A', marginBottom: 4 }}>
-                  <strong>Total Base Tablets Dispatched:</strong>{' '}
-                  {doc.items.reduce((s, x) => s + x.base_qty, 0).toLocaleString('en-IN')} Units
+                  <strong>Total Items Dispatched:</strong>{' '}
+                  {doc.items.length} Line(s)
                 </div>
               ) : (
                 <div style={{ color: '#0F172A', marginBottom: 4 }}>

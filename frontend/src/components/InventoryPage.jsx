@@ -2,11 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   getTodayStr,
   fmtINR,
-  formatBaseBreakdown,
+  formatStripQty,
   getBatchTotalBase,
   getExpiryStatus,
   round2,
-  tabsPerCarton
+  tabsPerCarton,
+  toStrips
 } from '../utils/pharmaMath';
 import { printElementNode } from '../utils/printDoc';
 import { hasPerm } from '../utils/permissions';
@@ -145,7 +146,7 @@ export default function InventoryPage({
                         <th>Medicine</th>
                         <th>Batch &amp; Expiry</th>
                         <th className="num">Stock</th>
-                        <th className="num">PTS / Tab</th>
+                        <th className="num">PTR / Strip</th>
                         {showDisposeCol && <th className="num">Action</th>}
                       </tr>
                     </thead>
@@ -153,44 +154,48 @@ export default function InventoryPage({
                       {batchesPg.pageItems.length === 0 ? (
                         <tr><td colSpan={showDisposeCol ? 5 : 4} className="empty-cell">No batches found for current filter.</td></tr>
                       ) : (
-                        batchesPg.pageItems.map(({ b, med, totalBase, st, isLow }) => (
-                          <tr key={b.id}>
-                            <td data-label="Medicine">
-                              <button
-                                type="button"
-                                className="btn-link cell-title"
-                                style={{ textAlign: 'left', padding: 0 }}
-                                onClick={() => setInspectMed(med)}
-                              >
-                                {med.name}
-                              </button>
-                              <div className="cell-sub mono">{med.rack_id}</div>
-                            </td>
-                            <td data-label="Batch & Expiry">
-                              <div className="mono cell-title">{b.batch_no}</div>
-                              <div className="cell-sub">{b.expiry_date} <span className={`badge ${st.badge}`}>{st.label}</span></div>
-                            </td>
-                            <td data-label="Stock" className={`num ${isLow ? 'text-danger' : ''}`}>
-                              <div className="cell-title">{formatBaseBreakdown(totalBase, med)}</div>
-                              <div className="cell-sub">{totalBase.toLocaleString('en-IN')} {med.base_unit}s{isLow ? ' · Low' : ''}</div>
-                            </td>
-                            <td data-label="PTS / Tab" className="num">
-                              <div className="cell-title">{fmtINR(b.pts_per_base)}</div>
-                              {canViewCost && <div className="cell-sub">Cost {fmtINR(b.cost_per_base)}</div>}
-                            </td>
-                            {showDisposeCol && (
-                              <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
-                                {st.code === 'EXPIRED' ? (
-                                  <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onClearExpired(b.id)}>
-                                    Dispose
-                                  </button>
-                                ) : (
-                                  <span className="muted">—</span>
-                                )}
+                        batchesPg.pageItems.map(({ b, med, totalBase, st, isLow }) => {
+                          const tps = Math.max(1, Number(med.tabs_per_strip) || 1);
+                          const totalStr = toStrips(totalBase, med);
+                          return (
+                            <tr key={b.id}>
+                              <td data-label="Medicine">
+                                <button
+                                  type="button"
+                                  className="btn-link cell-title"
+                                  style={{ textAlign: 'left', padding: 0 }}
+                                  onClick={() => setInspectMed(med)}
+                                >
+                                  {med.name}
+                                </button>
+                                <div className="cell-sub mono">{med.rack_id}</div>
                               </td>
-                            )}
-                          </tr>
-                        ))
+                              <td data-label="Batch & Expiry">
+                                <div className="mono cell-title">{b.batch_no}</div>
+                                <div className="cell-sub">{b.expiry_date} <span className={`badge ${st.badge}`}>{st.label}</span></div>
+                              </td>
+                              <td data-label="Stock" className={`num ${isLow ? 'text-danger' : ''}`}>
+                                <div className="cell-title">{totalStr} Str</div>
+                                <div className="cell-sub">{formatStripQty(totalBase, med)}{isLow ? ' · Low' : ''}</div>
+                              </td>
+                              <td data-label="PTR / Strip" className="num">
+                                <div className="cell-title">{fmtINR(round2((b.pts_per_base || 0) * tps))}</div>
+                                {canViewCost && <div className="cell-sub">Cost {fmtINR(round2((b.cost_per_base || 0) * tps))}</div>}
+                              </td>
+                              {showDisposeCol && (
+                                <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
+                                  {st.code === 'EXPIRED' ? (
+                                    <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onClearExpired(b.id)}>
+                                      Dispose
+                                    </button>
+                                  ) : (
+                                    <span className="muted">—</span>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -241,14 +246,14 @@ export default function InventoryPage({
                       </td>
                       <td data-label="Rack & Pack" className="mono">
                         <div className="cell-title">{m.rack_id}</div>
-                        <div className="cell-sub">1C = {m.strips_per_box}S × {m.tabs_per_strip}T</div>
+                        <div className="cell-sub">1C = {m.strips_per_box} Str</div>
                       </td>
                       <td data-label="Stock & Expiry">
                         {nearest ? (
                           <>
                             <div className="cell-title">
-                              {validBase > 0 ? formatBaseBreakdown(validBase, m) : '0 Valid'}
-                              {medBatches.length > 1 ? ` (${medBatches.length} batches)` : ''}
+                              {validBase > 0 ? `${toStrips(validBase, m)} Str (${formatStripQty(validBase, m)})` : '0 Valid'}
+                              {medBatches.length > 1 ? ` · ${medBatches.length} batches` : ''}
                             </div>
                             <div className="cell-sub mono">
                               {nearest.batch_no} · Exp {nearest.expiry_date}{' '}
@@ -303,7 +308,7 @@ export default function InventoryPage({
                   <th>Return ID / Inv</th>
                   <th>Customer</th>
                   <th>Medicine &amp; Batch</th>
-                  <th className="num">Qty (Base)</th>
+                  <th className="num">Qty (Strips)</th>
                   <th className="num">Credit Value</th>
                   <th>Status</th>
                   {canApprove && <th className="num">Inspection</th>}
@@ -313,39 +318,43 @@ export default function InventoryPage({
                 {qrnPg.pageItems.length === 0 ? (
                   <tr><td colSpan={canApprove ? 7 : 6} className="empty-cell">No items in quarantine.</td></tr>
                 ) : (
-                  qrnPg.pageItems.map(q => (
-                    <tr key={q.id}>
-                      <td data-label="Return / Inv" className="mono cell-title">{q.return_id}<div className="cell-sub">{q.sales_invoice_id}</div></td>
-                      <td data-label="Customer">{q.party_name}</td>
-                      <td data-label="Medicine">
-                        <div className="cell-title">{q.medicine_name}</div>
-                        <div className="cell-sub mono">{q.batch_no} · {q.reason}</div>
-                      </td>
-                      <td data-label="Qty (Base)" className="num cell-title">{q.qty_base}</td>
-                      <td data-label="Credit" className="num">{fmtINR(q.credit_amount)}</td>
-                      <td data-label="Status">
-                        <span className={`badge ${q.status === 'QUARANTINE' ? 'badge--warn' : q.status === 'APPROVED_RESTOCK' ? 'badge--ok' : 'badge--danger'}`}>
-                          {q.status === 'QUARANTINE' ? 'Pending Approval' : q.status === 'APPROVED_RESTOCK' ? 'Approved & Credited' : 'Scrapped'}
-                        </span>
-                      </td>
-                      {canApprove && (
-                        <td data-label="Inspection" className="num" style={{ whiteSpace: 'nowrap' }}>
-                          {q.status === 'QUARANTINE' ? (
-                            <div style={{ display: 'inline-flex', gap: 6 }}>
-                              <button type="button" className="btn btn-tint btn--xs" onClick={() => onInspectQuarantine(q.id, true)}>
-                                Approve &amp; Credit
-                              </button>
-                              <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onInspectQuarantine(q.id, false)}>
-                                Reject
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="muted">Reviewed</span>
-                          )}
+                  qrnPg.pageItems.map(q => {
+                    const med = db.medicines.find(m => m.id === q.medicine_id);
+                    const qtyStr = med ? toStrips(q.qty_base, med) : round2(q.qty_base / 10);
+                    return (
+                      <tr key={q.id}>
+                        <td data-label="Return / Inv" className="mono cell-title">{q.return_id}<div className="cell-sub">{q.sales_invoice_id}</div></td>
+                        <td data-label="Customer">{q.party_name}</td>
+                        <td data-label="Medicine">
+                          <div className="cell-title">{q.medicine_name}</div>
+                          <div className="cell-sub mono">{q.batch_no} · {q.reason}</div>
                         </td>
-                      )}
-                    </tr>
-                  ))
+                        <td data-label="Qty" className="num cell-title">{qtyStr} Str</td>
+                        <td data-label="Credit" className="num">{fmtINR(q.credit_amount)}</td>
+                        <td data-label="Status">
+                          <span className={`badge ${q.status === 'QUARANTINE' ? 'badge--warn' : q.status === 'APPROVED_RESTOCK' ? 'badge--ok' : 'badge--danger'}`}>
+                            {q.status === 'QUARANTINE' ? 'Pending Approval' : q.status === 'APPROVED_RESTOCK' ? 'Approved & Credited' : 'Scrapped'}
+                          </span>
+                        </td>
+                        {canApprove && (
+                          <td data-label="Inspection" className="num" style={{ whiteSpace: 'nowrap' }}>
+                            {q.status === 'QUARANTINE' ? (
+                              <div style={{ display: 'inline-flex', gap: 6 }}>
+                                <button type="button" className="btn btn-tint btn--xs" onClick={() => onInspectQuarantine(q.id, true)}>
+                                  Approve &amp; Credit
+                                </button>
+                                <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onInspectQuarantine(q.id, false)}>
+                                  Reject
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="muted">Reviewed</span>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -374,28 +383,34 @@ export default function InventoryPage({
                   <th>Date</th>
                   <th>Ref Doc</th>
                   <th>Medicine &amp; Batch</th>
-                  <th className="num">In (Base)</th>
-                  <th className="num">Out (Base)</th>
-                  <th className="num">Balance (Base)</th>
+                  <th className="num">In (Str)</th>
+                  <th className="num">Out (Str)</th>
+                  <th className="num">Balance (Str)</th>
                 </tr>
               </thead>
               <tbody>
                 {ledgerPg.pageItems.length === 0 ? (
                   <tr><td colSpan={6} className="empty-cell">No stock ledger entries yet.</td></tr>
                 ) : (
-                  ledgerPg.pageItems.map(l => (
-                    <tr key={l.id}>
-                      <td data-label="Date" className="secondary">{l.date}</td>
-                      <td data-label="Ref Doc" className="mono cell-title">{l.ref_doc}</td>
-                      <td data-label="Medicine">
-                        <div className="cell-title">{l.medicine_name}</div>
-                        <div className="cell-sub mono">{l.batch_no}</div>
-                      </td>
-                      <td data-label="In" className="num text-ok">{l.qty_in_base > 0 ? `+${l.qty_in_base}` : '—'}</td>
-                      <td data-label="Out" className="num text-danger">{l.qty_out_base > 0 ? `-${l.qty_out_base}` : '—'}</td>
-                      <td data-label="Balance" className="num cell-title">{l.balance_base}</td>
-                    </tr>
-                  ))
+                  ledgerPg.pageItems.map(l => {
+                    const med = db.medicines.find(m => m.name === l.medicine_name);
+                    const inStr = med ? toStrips(l.qty_in_base, med) : l.qty_in_base;
+                    const outStr = med ? toStrips(l.qty_out_base, med) : l.qty_out_base;
+                    const balStr = med ? toStrips(l.balance_base, med) : l.balance_base;
+                    return (
+                      <tr key={l.id}>
+                        <td data-label="Date" className="secondary">{l.date}</td>
+                        <td data-label="Ref Doc" className="mono cell-title">{l.ref_doc}</td>
+                        <td data-label="Medicine">
+                          <div className="cell-title">{l.medicine_name}</div>
+                          <div className="cell-sub mono">{l.batch_no}</div>
+                        </td>
+                        <td data-label="In" className="num text-ok">{l.qty_in_base > 0 ? `+${inStr} Str` : '—'}</td>
+                        <td data-label="Out" className="num text-danger">{l.qty_out_base > 0 ? `-${outStr} Str` : '—'}</td>
+                        <td data-label="Balance" className="num cell-title">{balStr} Str</td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -473,10 +488,13 @@ export default function InventoryPage({
         const allMedLedger = db.stock_ledger
           .filter(l => l.shop_id === activeShop.shop_id && (medBatchIds.has(l.batch_id) || l.medicine_name === med.name));
         const directInBase = allMedLedger
-          .filter(l => (l.ref_doc === 'DIRECT-STOCK' || String(l.ref_doc).startsWith('OPENING')) && Number(l.qty_in_base) > 0)
+          .filter(l => (l.ref_doc === 'DIRECT-STOCK' || l.ref_doc === 'BATCH-STOCK' || String(l.ref_doc).startsWith('OPENING')) && Number(l.qty_in_base) > 0)
           .reduce((s, l) => s + Number(l.qty_in_base || 0), 0);
         const directInStrips = round2(directInBase / Math.max(1, med.tabs_per_strip));
         const totalInStrips = round2(totalPurStrips + directInStrips);
+        const validStrips = toStrips(validBaseStock, med);
+        const soldStrips = toStrips(totalSoldBase, med);
+        const minAlertStrips = toStrips(med.min_base_qty, med);
         const recentLedger = allMedLedger.slice(0, 12);
 
         return (
@@ -531,29 +549,29 @@ export default function InventoryPage({
                 <div className="kpi-grid">
                   <div className="kpi-card">
                     <div className="kpi-label">Saleable Stock</div>
-                    <div className="kpi-val">{validBaseStock.toLocaleString('en-IN')}</div>
+                    <div className="kpi-val">{validStrips} Str</div>
                     <div className="kpi-sub">
-                      {Math.floor(validBaseStock / med.tabs_per_strip)} Str · Min Alert {med.min_base_qty}
+                      {formatStripQty(validBaseStock, med)} · Min Alert {minAlertStrips} Str
                     </div>
                   </div>
                   <div className="kpi-card">
-                    <div className="kpi-label">Total Stock In</div>
+                    <div className="kpi-label">Total Stock Added</div>
                     <div className="kpi-val text-accent">{totalInStrips} Str</div>
                     <div className="kpi-sub">
                       {purchaseHistory.length > 0 && directInStrips > 0
-                        ? `${totalPurStrips} Str Pur (${fmtINR(totalPurAmount)}) + ${directInStrips} Str Direct`
+                        ? `${totalPurStrips} Str Purchased (${fmtINR(totalPurAmount)}) + ${directInStrips} Str Direct`
                         : purchaseHistory.length > 0
                           ? `${fmtINR(totalPurAmount)} across ${purchaseHistory.length} bill(s)`
                           : directInStrips > 0
-                            ? `${directInStrips} Str (${directInBase} ${med.base_unit}s) Direct Opening`
-                            : 'No stock additions recorded yet'}
+                            ? `${directInStrips} Str via Direct Batch Entry`
+                            : 'No stock additions yet'}
                     </div>
                   </div>
                   <div className="kpi-card">
                     <div className="kpi-label">Total Sold</div>
-                    <div className="kpi-val">{totalSoldBase.toLocaleString('en-IN')} {med.base_unit}s</div>
+                    <div className="kpi-val">{soldStrips} Str</div>
                     <div className="kpi-sub">
-                      {(totalSoldBase / med.tabs_per_strip).toFixed(1)} Str · {fmtINR(totalSoldAmount)}
+                      {fmtINR(totalSoldAmount)} across {salesHistory.length} bill(s)
                     </div>
                   </div>
                   <div className="kpi-card">
@@ -571,8 +589,8 @@ export default function InventoryPage({
                         <tr>
                           <th>Batch</th>
                           <th>Expiry</th>
-                          <th className="num">Stock</th>
-                          <th className="num">Base Tabs</th>
+                          <th className="num">Pack Stock</th>
+                          <th className="num">Total Strips</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -586,8 +604,8 @@ export default function InventoryPage({
                               <tr key={b.id}>
                                 <td data-label="Batch" className="mono cell-title">{b.batch_no}</td>
                                 <td data-label="Expiry">{b.expiry_date} <span className={`badge ${st.badge}`}>{st.label}</span></td>
-                                <td data-label="Stock" className="num">{formatBaseBreakdown(tot, med)}</td>
-                                <td data-label="Base Tabs" className="num cell-title">{tot}</td>
+                                <td data-label="Stock" className="num">{formatStripQty(tot, med)}</td>
+                                <td data-label="Total Strips" className="num cell-title">{toStrips(tot, med)} Str</td>
                               </tr>
                             );
                           })
@@ -639,7 +657,7 @@ export default function InventoryPage({
                           <tr>
                             <th>Customer &amp; Date</th>
                             <th>Batch</th>
-                            <th className="num">Qty ({med.base_unit})</th>
+                            <th className="num">Qty (Strips)</th>
                             <th className="num">Amount</th>
                           </tr>
                         </thead>
@@ -654,7 +672,7 @@ export default function InventoryPage({
                                   <div className="cell-sub mono">{r.date} · {r.id}</div>
                                 </td>
                                 <td data-label="Batch" className="mono">{r.batch_no}</td>
-                                <td data-label="Qty" className="num">{r.base_qty} ({(r.base_qty / med.tabs_per_strip).toFixed(1)} Str)</td>
+                                <td data-label="Qty" className="num">{toStrips(r.base_qty, med)} Str</td>
                                 <td data-label="Amount" className="num cell-title">{fmtINR(r.amount)}</td>
                               </tr>
                             ))
@@ -719,27 +737,27 @@ export default function InventoryPage({
                   </div>
                   <div style={{ textAlign: 'right' }}>
                     <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: '#64748B' }}>Saleable Stock</div>
-                    <div style={{ fontWeight: 700, fontSize: 14 }}>{formatBaseBreakdown(validBaseStock, med)}</div>
+                    <div style={{ fontWeight: 700, fontSize: 14 }}>{validStrips} Str ({formatStripQty(validBaseStock, med)})</div>
                     <div style={{ fontSize: 11, color: '#475569' }}>PTR {fmtINR(med.ptr_per_strip)} · MRP {fmtINR(med.mrp_per_strip)}</div>
                   </div>
                 </div>
 
                 <div className="inv-summary-strip">
                   <div className="inv-summary-box">
-                    <div style={{ fontSize: 10, color: '#64748B' }}>Total Stock</div>
-                    <strong>{validBaseStock.toLocaleString('en-IN')} {med.base_unit}s</strong>
+                    <div style={{ fontSize: 10, color: '#64748B' }}>Saleable Stock</div>
+                    <strong>{validStrips} Str</strong>
                   </div>
                   <div className="inv-summary-box">
-                    <div style={{ fontSize: 10, color: '#64748B' }}>Total Stock In</div>
+                    <div style={{ fontSize: 10, color: '#64748B' }}>Total Stock Added</div>
                     <strong>{totalInStrips} Str ({fmtINR(totalPurAmount)})</strong>
                   </div>
                   <div className="inv-summary-box">
                     <div style={{ fontSize: 10, color: '#64748B' }}>Sold</div>
-                    <strong>{totalSoldBase} Base ({fmtINR(totalSoldAmount)})</strong>
+                    <strong>{soldStrips} Str ({fmtINR(totalSoldAmount)})</strong>
                   </div>
                   <div className="inv-summary-box">
-                    <div style={{ fontSize: 10, color: '#64748B' }}>Min Alert</div>
-                    <strong>{med.min_base_qty} {med.base_unit}s</strong>
+                    <div style={{ fontSize: 10, color: '#64748B' }}>Low Alert</div>
+                    <strong>{minAlertStrips} Str</strong>
                   </div>
                 </div>
 
@@ -749,8 +767,8 @@ export default function InventoryPage({
                     <tr>
                       <th>Batch</th>
                       <th>Expiry</th>
-                      <th className="num">Stock</th>
-                      <th className="num">Base Tabs</th>
+                      <th className="num">Pack Stock</th>
+                      <th className="num">Total Strips</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -763,8 +781,8 @@ export default function InventoryPage({
                           <tr key={b.id}>
                             <td className="mono">{b.batch_no}</td>
                             <td>{b.expiry_date}</td>
-                            <td className="num">{formatBaseBreakdown(tot, med)}</td>
-                            <td className="num" style={{ fontWeight: 700 }}>{tot}</td>
+                            <td className="num">{formatStripQty(tot, med)}</td>
+                            <td className="num" style={{ fontWeight: 700 }}>{toStrips(tot, med)} Str</td>
                           </tr>
                         );
                       })
@@ -864,8 +882,8 @@ export default function InventoryPage({
                 <th>Batch</th>
                 <th>Expiry</th>
                 <th className="num">Available Stock</th>
-                <th className="num">Base Units</th>
-                <th className="num">PTS / Tab</th>
+                <th className="num">Total Strips</th>
+                <th className="num">PTR / Strip</th>
               </tr>
             </thead>
             <tbody>
@@ -878,9 +896,9 @@ export default function InventoryPage({
                     <td style={{ fontWeight: 600 }}>{med.name} ({med.rack_id})</td>
                     <td className="mono">{b.batch_no}</td>
                     <td>{b.expiry_date}</td>
-                    <td className="num">{formatBaseBreakdown(totalBase, med)}</td>
-                    <td className="num">{totalBase}</td>
-                    <td className="num">{fmtINR(b.pts_per_base)}</td>
+                    <td className="num">{formatStripQty(totalBase, med)}</td>
+                    <td className="num">{toStrips(totalBase, med)} Str</td>
+                    <td className="num">{fmtINR(round2((b.pts_per_base || 0) * Math.max(1, Number(med.tabs_per_strip) || 1)))}</td>
                   </tr>
                 ))
               )}
@@ -924,22 +942,26 @@ export default function InventoryPage({
                 <th>Return / Inv</th>
                 <th>Customer</th>
                 <th>Medicine &amp; Batch</th>
-                <th className="num">Qty Base</th>
+                <th className="num">Qty (Strips)</th>
                 <th className="num">Credit</th>
                 <th>Status</th>
               </tr>
             </thead>
             <tbody>
-              {shopQuarantine.map(q => (
-                <tr key={q.id}>
-                  <td className="mono">{q.return_id} / {q.sales_invoice_id}</td>
-                  <td>{q.party_name}</td>
-                  <td>{q.medicine_name} ({q.batch_no})</td>
-                  <td className="num">{q.qty_base}</td>
-                  <td className="num">{fmtINR(q.credit_amount)}</td>
-                  <td>{q.status}</td>
-                </tr>
-              ))}
+              {shopQuarantine.map(q => {
+                const med = db.medicines.find(m => m.id === q.medicine_id);
+                const qtyStr = med ? toStrips(q.qty_base, med) : round2(q.qty_base / 10);
+                return (
+                  <tr key={q.id}>
+                    <td className="mono">{q.return_id} / {q.sales_invoice_id}</td>
+                    <td>{q.party_name}</td>
+                    <td>{q.medicine_name} ({q.batch_no})</td>
+                    <td className="num">{qtyStr} Str</td>
+                    <td className="num">{fmtINR(q.credit_amount)}</td>
+                    <td>{q.status}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -951,22 +973,28 @@ export default function InventoryPage({
                 <th>Date</th>
                 <th>Ref Doc</th>
                 <th>Medicine &amp; Batch</th>
-                <th className="num">In</th>
-                <th className="num">Out</th>
-                <th className="num">Balance</th>
+                <th className="num">In (Str)</th>
+                <th className="num">Out (Str)</th>
+                <th className="num">Balance (Str)</th>
               </tr>
             </thead>
             <tbody>
-              {shopLedger.map(l => (
-                <tr key={l.id}>
-                  <td>{l.date}</td>
-                  <td className="mono">{l.ref_doc}</td>
-                  <td>{l.medicine_name} ({l.batch_no})</td>
-                  <td className="num">{l.qty_in_base > 0 ? `+${l.qty_in_base}` : '—'}</td>
-                  <td className="num">{l.qty_out_base > 0 ? `-${l.qty_out_base}` : '—'}</td>
-                  <td className="num">{l.balance_base}</td>
-                </tr>
-              ))}
+              {shopLedger.map(l => {
+                const med = db.medicines.find(m => m.name === l.medicine_name);
+                const inStr = med ? toStrips(l.qty_in_base, med) : l.qty_in_base;
+                const outStr = med ? toStrips(l.qty_out_base, med) : l.qty_out_base;
+                const balStr = med ? toStrips(l.balance_base, med) : l.balance_base;
+                return (
+                  <tr key={l.id}>
+                    <td>{l.date}</td>
+                    <td className="mono">{l.ref_doc}</td>
+                    <td>{l.medicine_name} ({l.batch_no})</td>
+                    <td className="num">{l.qty_in_base > 0 ? `+${inStr} Str` : '—'}</td>
+                    <td className="num">{l.qty_out_base > 0 ? `-${outStr} Str` : '—'}</td>
+                    <td className="num">{balStr} Str</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

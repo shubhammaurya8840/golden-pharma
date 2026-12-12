@@ -2,7 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   addDays,
   deductBatchBaseTablets,
-  formatBaseBreakdown,
+  formatStripQty,
   fmtINR,
   getBatchTotalBase,
   getExpiryStatus,
@@ -10,8 +10,8 @@ import {
   getTodayStr,
   isDLExpired,
   round2,
-  tabsPerCarton,
-  toBaseTablets
+  toBaseTablets,
+  toStrips
 } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
 import PaginationBar, { usePagination } from './PaginationBar';
@@ -193,12 +193,15 @@ export default function SalesBillPage({
       b => b.shop_id === activeShop.shop_id && b.carton_barcode?.toLowerCase() === code
     );
     if (cartonBatch) {
-      if (cartonBatch.sealed_cartons <= 0) {
-        onToast(`Batch ${cartonBatch.batch_no} has 0 sealed cartons left.`, 'err');
+      const med = db.medicines.find(m => m.id === cartonBatch.medicine_id);
+      const avail = med ? getBatchTotalBase(cartonBatch, med) : 0;
+      const cartonBase = med ? toBaseTablets(med, 1, 0, 0) : 0;
+      if (!med || avail < cartonBase) {
+        onToast(`Batch ${cartonBatch.batch_no} has less than 1 full carton left.`, 'err');
         return true;
       }
       addMedicine(cartonBatch.medicine_id, cartonBatch.id, 1, 0);
-      onToast(`Added 1 Sealed Carton (${cartonBatch.batch_no}).`, 'ok');
+      onToast(`Added 1 Carton (${cartonBatch.batch_no}).`, 'ok');
       return true;
     }
     return false;
@@ -322,12 +325,16 @@ export default function SalesBillPage({
                         <td data-label="Invoice #" className="mono cell-title">{inv.id}<div className="cell-sub">{inv.date}</div></td>
                         <td data-label="Customer" className="cell-title">{inv.party_name}</td>
                         <td data-label="Items">
-                          {inv.items.map((it, i) => (
-                            <div key={i} style={{ fontSize: 12 }}>
-                              <strong>{it.medicine_name}</strong>{' '}
-                              <span className="mono secondary">({it.cartons}C·{it.strips}S·{it.tabs}T · {it.batch_no})</span>
-                            </div>
-                          ))}
+                          {inv.items.map((it, i) => {
+                            const med = db.medicines.find(m => m.id === it.medicine_id);
+                            const strTotal = med ? toStrips(it.base_qty, med) : it.strips;
+                            return (
+                              <div key={i} style={{ fontSize: 12 }}>
+                                <strong>{it.medicine_name}</strong>{' '}
+                                <span className="mono secondary">({it.cartons}C·{it.strips}S · {strTotal} Str · {it.batch_no})</span>
+                              </div>
+                            );
+                          })}
                         </td>
                         <td data-label="Status">
                           <span className={`badge ${inv.status === 'REVERSED' ? 'badge--danger' : due <= 0 ? 'badge--ok' : 'badge--warn'}`}>
@@ -471,14 +478,14 @@ export default function SalesBillPage({
                           <div>
                             <div className="cell-title">{m.name}</div>
                             <div className="cell-sub mono">
-                              {m.rack_id} · 1 Ctn={m.strips_per_box} Str · 1 Str={m.tabs_per_strip} {m.base_unit}s
+                              {m.rack_id} · 1 Ctn = {m.strips_per_box} Str
                             </div>
                           </div>
                           <div style={{ textAlign: 'right' }}>
                             {fefo ? (
                               <>
                                 <span className="badge badge--accent">FEFO: {fefo.batch_no} · Exp {fefo.expiry_date}</span>
-                                <div className="cell-sub">{formatBaseBreakdown(fefoBase, m)}</div>
+                                <div className="cell-sub">{formatStripQty(fefoBase, m)}</div>
                               </>
                             ) : (
                               <span className="badge badge--danger">No Valid Stock</span>
@@ -501,7 +508,7 @@ export default function SalesBillPage({
           )}
         </div>
 
-        {/* 3-Box [Carton][Strip][Tablet] Line Grid */}
+        {/* Clean Wholesale [Carton][Strip] Line Grid */}
         {/* Desktop Table */}
         <div className="table-well desktop-only">
           <table className="tbl tbl--entry">
@@ -510,10 +517,9 @@ export default function SalesBillPage({
                 <th style={{ minWidth: 165 }}>Medicine &amp; Rack</th>
                 <th style={{ minWidth: 195 }}>Batch (FEFO)</th>
                 <th className="num" style={{ minWidth: 96 }}>Avail.</th>
-                <th className="num" style={{ width: 72 }}>Carton</th>
-                <th className="num" style={{ width: 72 }}>Strip</th>
-                <th className="num" style={{ width: 72 }}>Tablet</th>
-                <th className="num" style={{ width: 92 }}>Rate/Tab</th>
+                <th className="num" style={{ width: 82 }}>Carton</th>
+                <th className="num" style={{ width: 82 }}>Strip</th>
+                <th className="num" style={{ width: 96 }}>Rate/Str</th>
                 <th className="num" style={{ minWidth: 92 }}>Amount</th>
                 <th style={{ width: 46 }}></th>
               </tr>
@@ -521,20 +527,24 @@ export default function SalesBillPage({
             <tbody>
               {calcLines.mapped.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="empty-cell">
-                    Search a medicine above to add items. Quantities calculate automatically in base units.
+                  <td colSpan={8} className="empty-cell">
+                    Search a medicine above to add items in Cartons &amp; Strips.
                   </td>
                 </tr>
               ) : (
                 calcLines.mapped.map(l => {
                   const medBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id && b.medicine_id === l.medicine_id);
                   const qtyBad = l.baseQty <= 0 || l.baseQty > l.availBase;
+                  const tps = Math.max(1, Number(l.med.tabs_per_strip) || 1);
+                  const availStr = toStrips(l.availBase, l.med);
+                  const lineStr = toStrips(l.baseQty, l.med);
+                  const ratePerStrip = round2((Number(l.rate_per_base) || 0) * tps);
                   return (
                     <tr key={`${l.medicine_id}-${l.batch_id}-${l.idx}`}>
                       <td>
                         <div className="cell-title">{l.med.name}</div>
                         <div className="cell-sub mono">
-                          {l.med.rack_id} · 1C={l.med.strips_per_box}S · 1S={l.med.tabs_per_strip}T
+                          {l.med.rack_id} · 1C={l.med.strips_per_box} Str
                         </div>
                       </td>
                       <td>
@@ -552,15 +562,15 @@ export default function SalesBillPage({
                             const blocked = st.code === 'EXPIRED' || base <= 0;
                             return (
                               <option key={b.id} value={b.id} disabled={blocked}>
-                                {b.batch_no} · {b.expiry_date} {st.code === 'EXPIRED' ? '(Expired - Blocked)' : `(${b.sealed_cartons}C+${b.open_base_qty}T)`}
+                                {b.batch_no} · {b.expiry_date} {st.code === 'EXPIRED' ? '(Expired)' : `(${toStrips(base, l.med)} Str)`}
                               </option>
                             );
                           })}
                         </select>
                       </td>
                       <td className="num">
-                        <div className="cell-title">{l.availBase}</div>
-                        <div className="cell-sub">{formatBaseBreakdown(l.availBase, l.med)}</div>
+                        <div className="cell-title">{availStr} Str</div>
+                        <div className="cell-sub">{formatStripQty(l.availBase, l.med)}</div>
                       </td>
                       <td className="num">
                         <input
@@ -568,7 +578,7 @@ export default function SalesBillPage({
                           min="0"
                           className={`input input--sm num num-in ${qtyBad ? 'input-err' : ''}`}
                           value={l.cartons}
-                          onChange={e => updateLine(l.idx, { cartons: Math.max(0, Number(e.target.value) || 0) })}
+                          onChange={e => updateLine(l.idx, { cartons: Math.max(0, Number(e.target.value) || 0), tabs: 0 })}
                         />
                       </td>
                       <td className="num">
@@ -577,31 +587,22 @@ export default function SalesBillPage({
                           min="0"
                           className={`input input--sm num num-in ${qtyBad ? 'input-err' : ''}`}
                           value={l.strips}
-                          onChange={e => updateLine(l.idx, { strips: Math.max(0, Number(e.target.value) || 0) })}
+                          onChange={e => updateLine(l.idx, { strips: Math.max(0, Number(e.target.value) || 0), tabs: 0 })}
                         />
+                        <div className="cell-sub">{lineStr} Str</div>
                       </td>
                       <td className="num">
                         <input
                           type="number"
                           min="0"
-                          className={`input input--sm num num-in ${qtyBad ? 'input-err' : ''}`}
-                          value={l.tabs}
-                          onChange={e => updateLine(l.idx, { tabs: Math.max(0, Number(e.target.value) || 0) })}
-                        />
-                        <div className="cell-sub">{l.baseQty} {l.med.base_unit}s</div>
-                      </td>
-                      <td className="num">
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.05"
+                          step="0.5"
                           className="input input--sm num rate-in"
-                          value={l.rate_per_base}
-                          onChange={e => updateLine(l.idx, { rate_per_base: Number(e.target.value) || 0 })}
+                          value={ratePerStrip}
+                          onChange={e => updateLine(l.idx, { rate_per_base: round2((Number(e.target.value) || 0) / tps) })}
                         />
                         {l.belowCost && (
                           <div style={{ fontSize: 10.5, fontWeight: 600 }} className="text-warn">
-                            {isAdmin ? `Below Cost (${fmtINR(l.batch.cost_per_base)})` : 'Below Min Margin'}
+                            {isAdmin ? `Below Cost (${fmtINR(round2((l.batch.cost_per_base || 0) * tps))}/Str)` : 'Below Min Margin'}
                           </div>
                         )}
                       </td>
@@ -631,12 +632,16 @@ export default function SalesBillPage({
               {calcLines.mapped.map(l => {
                 const medBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id && b.medicine_id === l.medicine_id);
                 const qtyBad = l.baseQty <= 0 || l.baseQty > l.availBase;
+                const tps = Math.max(1, Number(l.med.tabs_per_strip) || 1);
+                const availStr = toStrips(l.availBase, l.med);
+                const lineStr = toStrips(l.baseQty, l.med);
+                const ratePerStrip = round2((Number(l.rate_per_base) || 0) * tps);
                 return (
                   <div key={`m-${l.medicine_id}-${l.batch_id}-${l.idx}`} className="line-card">
                     <div className="line-card-head">
                       <div>
                         <div className="cell-title">{l.med.name}</div>
-                        <div className="cell-sub mono">{l.med.rack_id} · Avail: {l.availBase} ({formatBaseBreakdown(l.availBase, l.med)})</div>
+                        <div className="cell-sub mono">{l.med.rack_id} · Avail: {availStr} Str ({formatStripQty(l.availBase, l.med)})</div>
                       </div>
                       <button type="button" className="btn btn-glass btn--xs" onClick={() => removeLine(l.idx)}>Del</button>
                     </div>
@@ -657,31 +662,27 @@ export default function SalesBillPage({
                           const blocked = st.code === 'EXPIRED' || base <= 0;
                           return (
                             <option key={b.id} value={b.id} disabled={blocked}>
-                              {b.batch_no} · {b.expiry_date} {st.code === 'EXPIRED' ? '(Expired)' : `(${b.sealed_cartons}C+${b.open_base_qty}T)`}
+                              {b.batch_no} · {b.expiry_date} {st.code === 'EXPIRED' ? '(Expired)' : `(${toStrips(base, l.med)} Str)`}
                             </option>
                           );
                         })}
                       </select>
                     </div>
 
-                    <div className="grid-qty-3">
+                    <div className="grid-2">
                       <div>
-                        <label className="label">Carton</label>
-                        <input type="number" min="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.cartons} onChange={e => updateLine(l.idx, { cartons: Math.max(0, Number(e.target.value) || 0) })} />
+                        <label className="label">Cartons</label>
+                        <input type="number" min="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.cartons} onChange={e => updateLine(l.idx, { cartons: Math.max(0, Number(e.target.value) || 0), tabs: 0 })} />
                       </div>
                       <div>
-                        <label className="label">Strip</label>
-                        <input type="number" min="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.strips} onChange={e => updateLine(l.idx, { strips: Math.max(0, Number(e.target.value) || 0) })} />
-                      </div>
-                      <div>
-                        <label className="label">Tablet ({l.baseQty})</label>
-                        <input type="number" min="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.tabs} onChange={e => updateLine(l.idx, { tabs: Math.max(0, Number(e.target.value) || 0) })} />
+                        <label className="label">Strips ({lineStr} Str)</label>
+                        <input type="number" min="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.strips} onChange={e => updateLine(l.idx, { strips: Math.max(0, Number(e.target.value) || 0), tabs: 0 })} />
                       </div>
                     </div>
 
                     <div>
-                      <label className="label">Rate / Tab (₹)</label>
-                      <input type="number" min="0" step="0.05" className="input input--sm num" value={l.rate_per_base} onChange={e => updateLine(l.idx, { rate_per_base: Number(e.target.value) || 0 })} />
+                      <label className="label">Rate / Strip (₹)</label>
+                      <input type="number" min="0" step="0.5" className="input input--sm num" value={ratePerStrip} onChange={e => updateLine(l.idx, { rate_per_base: round2((Number(e.target.value) || 0) / tps) })} />
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 6, borderTop: '1px solid var(--line-subtle)' }}>
