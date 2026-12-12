@@ -2,21 +2,24 @@ import React, { useEffect, useState } from 'react';
 import { apiRequest } from '../utils/api';
 import { fmtINR } from '../utils/pharmaMath';
 import { PERMISSION_CATALOG } from '../utils/permissions';
+import PaginationBar, { usePagination } from './PaginationBar';
 
 const ACTION_LABELS = {
+  SALE_INVOICE_POSTED: 'Sales Bill Created',
   SALES_BILL_POSTED: 'Sales Bill Created',
   OVERDUE_REMINDER_SENT: '15-Day Payment Reminder Sent',
   PURCHASE_INWARD: 'Purchase Entry Saved',
+  PENDING_PO_RECEIVED: 'Pending PO Received',
   PO_RECEIVED: 'Pending PO Received',
-  SALES_RETURN_QUARANTINE: 'Sales Return Logged',
-  QUARANTINE_APPROVED: 'Quarantine Approved to Stock',
-  QUARANTINE_SCRAPPED: 'Quarantine Marked as Scrap',
+  SALES_RETURN_QUARANTINE: 'Sales Return Submitted',
+  QUARANTINE_APPROVED: 'Quarantine Approved & Restocked',
+  QUARANTINE_SCRAPPED: 'Quarantine Return Rejected',
   CANCEL_REQUEST_SUBMITTED: 'Invoice Cancel Request Submitted',
   REVERSAL_APPROVED: 'Invoice Cancellation Approved',
   REVERSAL_REJECTED: 'Invoice Cancellation Rejected',
-  BLIND_AUDIT_TRIGGERED: 'Stock Audit Started',
-  AUDIT_VERIFIED: 'Stock Audit Completed',
-  AUDIT_SHORTAGE_ALERT: 'Stock Shortage Detected',
+  BLIND_AUDIT_TRIGGERED: 'Stock Check Started',
+  AUDIT_VERIFIED: 'Stock Check Completed',
+  AUDIT_SHORTAGE_ALERT: 'Stock Shortage Alert',
   DAY_END_SUBMITTED: 'Day-End Cash & UPI Submitted',
   DAY_END_MISMATCH_LOCK: 'Day-End Cash/UPI Mismatch',
   DAY_END_ADMIN_APPROVED: 'Day-End Closing Approved',
@@ -25,14 +28,14 @@ const ACTION_LABELS = {
   PARTY_ADDED: 'Customer / Supplier Added',
   PARTY_UPDATED: 'Customer / Supplier Updated',
   PAYMENT_RECEIVED: 'Payment Received',
-  PAYMENT_PAID: 'Supplier Payment Made',
+  PAYMENT_PAID: 'Supplier Payment Paid',
   CATEGORY_ADDED: 'Medicine Category Added',
   MEDICINE_ADDED: 'New Medicine Added',
   MEDICINE_UPDATED: 'Medicine Details Updated',
   MEDICINE_CSV_BATCH_ADDED: 'Medicines Imported (CSV)',
   BATCH_STOCK_ADDED: 'Stock Batch & Expiry Added',
   EXPIRED_STOCK_DISPOSED: 'Expired Stock Disposed',
-  CENTRAL_INVENTORY_DEDUCT: 'Stock Deducted',
+  CENTRAL_INVENTORY_DEDUCT: 'Stock Deducted on Billing',
   USER_CREATED: 'Staff Account Created',
   USER_UPDATED: 'Staff Info / Permissions Updated'
 };
@@ -44,13 +47,13 @@ const FIELD_LABELS = {
   rack_id: 'Rack Location',
   hsn: 'HSN Code',
   gst_rate: 'GST %',
-  mrp_per_strip: 'MRP / Strip',
-  ptr_per_strip: 'PTR Rate / Strip',
+  mrp_per_strip: 'MRP per Strip',
+  ptr_per_strip: 'PTR Rate per Strip',
   min_base_qty: 'Low Stock Alert (Units)',
-  tabs_per_strip: 'Tabs / Strip',
-  strips_per_box: 'Strips / Carton',
+  tabs_per_strip: 'Tabs per Strip',
+  strips_per_box: 'Strips per Carton',
   opening_base: 'Opening Stock Added',
-  added_base: 'Quantity Added (Units)',
+  added_base: 'Quantity Added',
   removed_base: 'Disposed Quantity',
   medicine: 'Medicine',
   batch_no: 'Batch No.',
@@ -59,19 +62,27 @@ const FIELD_LABELS = {
   status: 'Status',
   sysCash: 'Expected Cash',
   sysUpi: 'Expected UPI',
-  actualCash: 'Actual Cash',
-  actualUpi: 'Actual UPI',
+  actualCash: 'Counted Cash',
+  actualUpi: 'Counted UPI',
   expected_cash: 'Expected Cash',
   expected_upi: 'Expected UPI',
-  actual_cash: 'Actual Cash',
-  actual_upi: 'Actual UPI',
-  reviewed_by: 'Approved / Reviewed By',
+  actual_cash: 'Counted Cash',
+  actual_upi: 'Counted UPI',
+  reviewed_by: 'Reviewed By',
   party: 'Party Name',
   party_name: 'Customer / Supplier',
   invoice_id: 'Invoice No.',
   doc_id: 'Document No.',
   cr_id: 'Request No.',
-  audit_id: 'Audit No.',
+  po_id: 'PO No.',
+  purchase_id: 'Purchase Voucher',
+  retId: 'Return No.',
+  qrnId: 'Quarantine No.',
+  supplier: 'Supplier',
+  received_strips: 'Received Strips',
+  lines: 'Billed Items',
+  paid: 'Amount Paid',
+  pendingCount: 'Pending Items',
   ref: 'Reference No.',
   ref_doc: 'Reference Doc',
   direction: 'Payment Type',
@@ -79,9 +90,9 @@ const FIELD_LABELS = {
   total: 'Total Amount',
   due_amount: 'Overdue Amount',
   creditAmount: 'Credit Value',
-  total_loss_value: 'Shortage Loss Value',
-  qtyBase: 'Quantity (Units)',
-  qty_base: 'Quantity (Units)',
+  total_loss_value: 'Shortage Value',
+  qtyBase: 'Quantity (Tabs)',
+  qty_base: 'Quantity (Tabs)',
   mode: 'Payment Mode',
   reason: 'Reason',
   sent_date: 'Sent Date',
@@ -89,30 +100,31 @@ const FIELD_LABELS = {
   dl_no: 'Drug Licence No.',
   dlExpiry: 'DL Expiry Date',
   dl_expiry: 'DL Expiry Date',
-  current_balance: 'Balance',
+  openingBalance: 'Opening Balance',
+  current_balance: 'Current Balance',
   opening_balance: 'Opening Balance',
   username: 'Username',
   title: 'Role Title',
-  is_active: 'Account Active',
-  password_changed: 'Password Changed',
-  permissions: 'Enabled Permissions'
+  is_active: 'Account Status',
+  permissions: 'Permissions'
 };
 
 const HIDDEN_KEYS = new Set([
-  'id', 'shop_id', 'batch_id', 'medicine_id', 'party_id', 'created_at', 'updated_at', 'password_hash', 'panel_scope', 'state_code'
+  'id', 'shop_id', 'batch_id', 'medicine_id', 'party_id', 'created_at', 'updated_at',
+  'password_hash', 'password_enc', 'panel_scope', 'state_code'
 ]);
 
 const MONEY_KEYS = new Set([
   'mrp_per_strip', 'ptr_per_strip', 'sysCash', 'sysUpi', 'actualCash', 'actualUpi',
-  'expected_cash', 'expected_upi', 'actual_cash', 'actual_upi', 'amount', 'total',
-  'due_amount', 'creditAmount', 'total_loss_value', 'current_balance', 'opening_balance'
+  'expected_cash', 'expected_upi', 'actual_cash', 'actual_upi', 'amount', 'total', 'paid',
+  'due_amount', 'creditAmount', 'total_loss_value', 'current_balance', 'opening_balance', 'openingBalance'
 ]);
 
 const STATUS_LABELS = {
   PENDING: 'Waiting for Admin Approval',
-  MISMATCHED: 'Cash/UPI Mismatch Lock',
+  MISMATCHED: 'Cash/UPI Mismatch',
   RECONCILED: 'Approved & Tallied',
-  REJECTED: 'Returned / Rejected',
+  REJECTED: 'Returned for Re-entry',
   APPROVED: 'Approved',
   APPROVED_RESTOCK: 'Approved Back to Stock',
   REJECTED_SCRAP: 'Marked as Scrap',
@@ -124,50 +136,94 @@ function formatActionTitle(actionType) {
   return ACTION_LABELS[actionType] || actionType.toLowerCase().replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 }
 
+function cleanLogText(text) {
+  if (!text) return '';
+  return String(text)
+    .replace(/@([a-zA-Z0-9_]+)/g, '$1')
+    .replace(/,\s*active=true/gi, ' · Active')
+    .replace(/,\s*active=false/gi, ' · Disabled')
+    .replace(/\(QUARANTINE\)/gi, 'in Quarantine');
+}
+
 function formatReadableValue(key, val, users = []) {
-  if (val === null || val === undefined || val === '') return '—';
+  if (val === null || val === undefined || val === '') return null;
   if (key === 'reviewed_by') {
     const found = users.find(u => u.id === val);
     return found ? `${found.name} (${found.title})` : String(val);
   }
+  if (key === 'is_active') return val ? 'Active' : 'Disabled';
+  if (key === 'direction') return val === 'pay' ? 'Paid to Supplier' : 'Received from Customer';
+  if (key === 'status') return STATUS_LABELS[val] || String(val);
+  if (key === 'gst_rate') return `${Number(val)}%`;
   if (key === 'permissions' && typeof val === 'object') {
     const enabled = PERMISSION_CATALOG.filter(p => val[p.key]).map(p => p.label);
     if (enabled.length === PERMISSION_CATALOG.length) return 'All Permissions Enabled';
     if (enabled.length === 0) return 'No Permissions Enabled';
-    return `${enabled.length} Enabled: ${enabled.join(', ')}`;
+    return `${enabled.length} Permissions Enabled (${enabled.join(', ')})`;
   }
   if (typeof val === 'boolean') return val ? 'Yes' : 'No';
-  if (key === 'is_active') return val ? 'Active' : 'Disabled';
-  if (key === 'status') return STATUS_LABELS[val] || String(val);
-  if (key === 'gst_rate') return `${Number(val)}%`;
   if (MONEY_KEYS.has(key) && !Number.isNaN(Number(val))) return fmtINR(Number(val));
-  if (Array.isArray(val)) return val.map(v => v?.name || v?.medicine_name || JSON.stringify(v)).join(', ');
+  if (Array.isArray(val)) return `${val.length} item(s)`;
   if (typeof val === 'object') {
-    return Object.entries(val)
-      .filter(([, v]) => v !== null && v !== undefined && v !== '')
-      .map(([k, v]) => `${FIELD_LABELS[k] || k}: ${v}`)
-      .join(', ');
+    const parts = Object.entries(val)
+      .filter(([k, v]) => !HIDDEN_KEYS.has(k) && v !== null && v !== undefined && v !== '')
+      .map(([k, v]) => `${FIELD_LABELS[k] || k}: ${String(v)}`);
+    return parts.join(', ') || null;
   }
   return String(val);
 }
 
-function buildDetailRows(beforeObj, afterObj, users) {
-  const b = beforeObj && typeof beforeObj === 'object' && !Array.isArray(beforeObj) ? beforeObj : {};
-  const a = afterObj && typeof afterObj === 'object' && !Array.isArray(afterObj) ? afterObj : {};
-  const keys = [...new Set([...Object.keys(b), ...Object.keys(a)])].filter(k => !HIDDEN_KEYS.has(k));
+function buildHumanLogStories(beforeObj, afterObj, users = []) {
+  const b = beforeObj && typeof beforeObj === 'object' && !Array.isArray(beforeObj) ? beforeObj : null;
+  const a = afterObj && typeof afterObj === 'object' && !Array.isArray(afterObj) ? afterObj : null;
+  if (!b && !a) return [];
 
-  return keys
-    .map(k => ({
-      key: k,
-      label: FIELD_LABELS[k] || k.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
-      beforeVal: k in b ? formatReadableValue(k, b[k], users) : '—',
-      afterVal: k in a ? formatReadableValue(k, a[k], users) : '—',
-      changed: JSON.stringify(b[k]) !== JSON.stringify(a[k])
-    }))
-    .filter(r => r.beforeVal !== '—' || r.afterVal !== '—');
+  // Special clean comparison for permission edits so it reads like plain English
+  const stories = [];
+  if (b && a && b.permissions && a.permissions) {
+    const enabledNow = PERMISSION_CATALOG.filter(p => !b.permissions[p.key] && a.permissions[p.key]).map(p => p.label);
+    const removedNow = PERMISSION_CATALOG.filter(p => b.permissions[p.key] && !a.permissions[p.key]).map(p => p.label);
+    if (enabledNow.length) {
+      stories.push({ label: 'Access Granted', text: enabledNow.join(', '), highlight: true });
+    }
+    if (removedNow.length) {
+      stories.push({ label: 'Access Removed', text: removedNow.join(', '), highlight: true });
+    }
+  }
+
+  const keys = [...new Set([...(b ? Object.keys(b) : []), ...(a ? Object.keys(a) : [])])].filter(
+    k => !HIDDEN_KEYS.has(k) && !(b && a && k === 'permissions')
+  );
+
+  for (const k of keys) {
+    const label = FIELD_LABELS[k] || k.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    const bVal = b && k in b ? formatReadableValue(k, b[k], users) : null;
+    const aVal = a && k in a ? formatReadableValue(k, a[k], users) : null;
+    if (bVal === null && aVal === null) continue;
+
+    if (b && a) {
+      if (bVal !== aVal && bVal !== null && aVal !== null) {
+        stories.push({
+          label,
+          text: `Changed from "${bVal}" to "${aVal}"`,
+          highlight: true
+        });
+      } else if (bVal === null && aVal !== null) {
+        stories.push({ label, text: aVal, highlight: true });
+      }
+    } else {
+      const single = aVal ?? bVal;
+      if (single !== null) stories.push({ label, text: single, highlight: false });
+    }
+  }
+
+  if (b && a && stories.length === 0) {
+    stories.push({ label: 'Update', text: 'Record reviewed with no field value changes.', highlight: false });
+  }
+  return stories;
 }
 
-export default function SuperAdminPage({ db, onToast, onNavigate }) {
+export default function SuperAdminPage({ db, onToast }) {
   const [logs, setLogs] = useState(db.audit_logs || []);
   const [actorSummary, setActorSummary] = useState([]);
   const [filterSeverity, setFilterSeverity] = useState('all'); // 'all' | 'sensitive'
@@ -190,26 +246,16 @@ export default function SuperAdminPage({ db, onToast, onNavigate }) {
     return !q ||
       l.actor_name?.toLowerCase().includes(q) ||
       readableAction.includes(q) ||
-      l.before_state?.toLowerCase().includes(q) ||
-      l.after_state?.toLowerCase().includes(q);
+      cleanLogText(l.before_state).toLowerCase().includes(q) ||
+      cleanLogText(l.after_state).toLowerCase().includes(q);
   });
 
+  const logsPg = usePagination(filteredLogs, 12);
   const sensitiveCount = logs.filter(l => l.severity !== 'INFO').length;
   const usersList = db.users || [];
 
   return (
     <div className="container stack-md">
-      <div className="notice notice--info" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-        <div>
-          <strong>Private Activity Audit (Super Admin Only):</strong> Admin &amp; Staff cannot view this log. Login/logout entries are hidden. Use <strong>Users &amp; Permissions</strong> to edit staff info or toggle access.
-        </div>
-        {onNavigate && (
-          <button type="button" className="btn btn-primary btn--sm" onClick={() => onNavigate('users')} style={{ whiteSpace: 'nowrap' }}>
-            Users &amp; Permissions
-          </button>
-        )}
-      </div>
-
       <div className="kpi-grid">
         <div className="kpi-card">
           <div className="kpi-label">Total Recorded Activities</div>
@@ -224,12 +270,12 @@ export default function SuperAdminPage({ db, onToast, onNavigate }) {
         <div className="kpi-card">
           <div className="kpi-label">Active Medicine Batches</div>
           <div className="kpi-val text-accent">{(db.batches || []).length} Batches</div>
-          <div className="kpi-sub">Tracked across central inventory</div>
+          <div className="kpi-sub">Tracked across inventory</div>
         </div>
         <div className="kpi-card">
           <div className="kpi-label">Staff Accounts</div>
           <div className="kpi-val">{usersList.length}</div>
-          <div className="kpi-sub">Manage roles &amp; module access</div>
+          <div className="kpi-sub">Managed under Users panel</div>
         </div>
       </div>
 
@@ -237,7 +283,7 @@ export default function SuperAdminPage({ db, onToast, onNavigate }) {
       {actorSummary.length > 0 && (
         <div className="glass-panel">
           <div className="panel-head">
-            <h2 className="panel-title">Staff Activity Summary (Admin &amp; Operator)</h2>
+            <h2 className="panel-title">Staff Activity Summary</h2>
           </div>
           <div className="table-wrap">
             <table className="tbl">
@@ -270,24 +316,24 @@ export default function SuperAdminPage({ db, onToast, onNavigate }) {
         </div>
       )}
 
-      {/* Clean Activity Log Table */}
+      {/* Clean Activity Log Timeline */}
       <div className="glass-panel">
         <div className="panel-head">
           <div className="pill-group">
-            <button type="button" className={`pill-btn ${filterSeverity === 'all' ? 'active' : ''}`} onClick={() => setFilterSeverity('all')}>
+            <button type="button" className={`pill-btn ${filterSeverity === 'all' ? 'active' : ''}`} onClick={() => { setFilterSeverity('all'); logsPg.setPage(1); }}>
               All Activity ({logs.length})
             </button>
-            <button type="button" className={`pill-btn ${filterSeverity === 'sensitive' ? 'active' : ''}`} onClick={() => setFilterSeverity('sensitive')}>
+            <button type="button" className={`pill-btn ${filterSeverity === 'sensitive' ? 'active' : ''}`} onClick={() => { setFilterSeverity('sensitive'); logsPg.setPage(1); }}>
               Edits &amp; Alerts ({sensitiveCount})
             </button>
           </div>
           <input
             type="text"
             className="input input--sm"
-            style={{ maxWidth: 240 }}
+            style={{ maxWidth: 250 }}
             placeholder="Search by staff or activity..."
             value={search}
-            onChange={e => setSearch(e.target.value)}
+            onChange={e => { setSearch(e.target.value); logsPg.setPage(1); }}
           />
         </div>
         <div className="table-wrap">
@@ -302,91 +348,99 @@ export default function SuperAdminPage({ db, onToast, onNavigate }) {
               </tr>
             </thead>
             <tbody>
-              {filteredLogs.length === 0 ? (
-                <tr><td colSpan={5} className="empty-cell">No activity records matching filter.</td></tr>
+              {logsPg.pageItems.length === 0 ? (
+                <tr><td colSpan={5} className="empty-cell">No activity logs matching filter.</td></tr>
               ) : (
-                filteredLogs.map(log => (
-                  <tr key={log.id}>
-                    <td data-label="Time" className="mono secondary">{log.timestamp}</td>
-                    <td data-label="Staff">
-                      <div className="cell-title">{log.actor_name}</div>
-                      <div className="cell-sub">{log.actor_role}</div>
-                    </td>
-                    <td data-label="Activity">
-                      <span className={`badge ${log.severity === 'CRITICAL' ? 'badge--danger' : log.severity === 'WARN' ? 'badge--warn' : 'badge--neutral'}`}>
-                        {formatActionTitle(log.action_type)}
-                      </span>
-                    </td>
-                    <td data-label="What Changed">
-                      <div className="secondary" style={{ fontSize: 11.5 }}>{log.before_state}</div>
-                      <div className="cell-title" style={{ fontSize: 12 }}>→ {log.after_state}</div>
-                    </td>
-                    <td data-label="Details" className="num">
-                      {(log.before_json || log.after_json) ? (
-                        <button type="button" className="btn btn-tint btn--xs" onClick={() => setInspectLog(log)}>
-                          View Details
+                logsPg.pageItems.map(log => {
+                  const beforeStr = cleanLogText(log.before_state);
+                  const afterStr = cleanLogText(log.after_state);
+                  return (
+                    <tr
+                      key={log.id}
+                      onClick={() => setInspectLog(log)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <td data-label="Time" className="mono secondary">{log.timestamp}</td>
+                      <td data-label="Staff">
+                        <div className="cell-title">{log.actor_name}</div>
+                        <div className="cell-sub">{log.actor_role}</div>
+                      </td>
+                      <td data-label="Activity">
+                        <span className={`badge ${log.severity === 'CRITICAL' ? 'badge--danger' : log.severity === 'WARN' ? 'badge--warn' : 'badge--neutral'}`}>
+                          {formatActionTitle(log.action_type)}
+                        </span>
+                      </td>
+                      <td data-label="What Changed">
+                        {beforeStr && <div className="secondary" style={{ fontSize: 11.5 }}>{beforeStr}</div>}
+                        <div className="cell-title" style={{ fontSize: 12.5 }}>{afterStr || 'Activity recorded'}</div>
+                      </td>
+                      <td data-label="Details" className="num">
+                        <button
+                          type="button"
+                          className="btn btn-tint btn--xs"
+                          onClick={e => { e.stopPropagation(); setInspectLog(log); }}
+                        >
+                          View Log
                         </button>
-                      ) : (
-                        <span className="muted">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+        <div style={{ padding: '0 14px 12px' }}>
+          <PaginationBar
+            page={logsPg.page}
+            totalPages={logsPg.totalPages}
+            totalItems={logsPg.totalItems}
+            pageSize={logsPg.pageSize}
+            onPageChange={logsPg.setPage}
+          />
+        </div>
       </div>
 
-      {/* Human-Readable Record Details Modal (No Raw JSON) */}
+      {/* Plain-English Change Log Modal */}
       {inspectLog && (() => {
-        const rows = buildDetailRows(inspectLog.before_json, inspectLog.after_json, usersList);
-        const hasBefore = Boolean(inspectLog.before_json && Object.keys(inspectLog.before_json).length > 0);
+        const stories = buildHumanLogStories(inspectLog.before_json, inspectLog.after_json, usersList);
+        const beforeStr = cleanLogText(inspectLog.before_state);
+        const afterStr = cleanLogText(inspectLog.after_state);
         return (
           <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setInspectLog(null); }}>
-            <div className="modal" style={{ maxWidth: 640 }}>
+            <div className="modal" style={{ maxWidth: 620 }}>
               <div className="modal-head">
                 <div>
                   <h3 className="panel-title">{formatActionTitle(inspectLog.action_type)}</h3>
                   <div className="cell-sub">
-                    By <strong>{inspectLog.actor_name}</strong> ({inspectLog.actor_role}) · {inspectLog.timestamp}
+                    Done by <strong>{inspectLog.actor_name}</strong> ({inspectLog.actor_role}) at {inspectLog.timestamp}
                   </div>
                 </div>
                 <button type="button" className="btn btn-glass btn--xs" onClick={() => setInspectLog(null)}>Close</button>
               </div>
               <div className="modal-body stack-md">
-                <div className="glass-well" style={{ padding: '10px 14px' }}>
-                  <div className="cell-sub">Summary</div>
-                  <div style={{ fontSize: 13, marginTop: 2 }}>
-                    <span className="secondary">{inspectLog.before_state}</span>{' '}
-                    <strong className="text-accent">→ {inspectLog.after_state}</strong>
-                  </div>
+                <div className="glass-well stack-xs" style={{ padding: '12px 14px' }}>
+                  <div className="label" style={{ marginBottom: 0 }}>Activity Summary</div>
+                  {beforeStr && <div className="secondary" style={{ fontSize: 12.5 }}>Previous: {beforeStr}</div>}
+                  <div className="cell-title" style={{ fontSize: 13.5 }}>{afterStr || formatActionTitle(inspectLog.action_type)}</div>
                 </div>
 
-                {rows.length > 0 && (
-                  <div className="table-wrap">
-                    <table className="tbl">
-                      <thead>
-                        <tr>
-                          <th>Field</th>
-                          {hasBefore && <th>Previous Value</th>}
-                          <th>{hasBefore ? 'Updated Value' : 'Recorded Value'}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {rows.map(r => (
-                          <tr key={r.key}>
-                            <td data-label="Field" className="cell-title">{r.label}</td>
-                            {hasBefore && (
-                              <td data-label="Previous" className="secondary">{r.beforeVal}</td>
-                            )}
-                            <td data-label={hasBefore ? 'Updated' : 'Value'} className={hasBefore && r.changed ? 'cell-title text-accent' : ''}>
-                              {r.afterVal !== '—' ? r.afterVal : r.beforeVal}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                {stories.length > 0 && (
+                  <div className="stack-xs">
+                    <div className="label">Exact Change Log</div>
+                    {stories.map((st, idx) => (
+                      <div
+                        key={idx}
+                        className="glass-well"
+                        style={{
+                          padding: '9px 12px',
+                          borderLeft: st.highlight ? '3px solid var(--accent)' : '3px solid var(--line-subtle)'
+                        }}
+                      >
+                        <div className="cell-sub" style={{ fontWeight: 700 }}>{st.label}</div>
+                        <div style={{ fontSize: 13, marginTop: 2 }}>{st.text}</div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

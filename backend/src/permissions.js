@@ -8,8 +8,7 @@ export const PERMISSION_CATALOG = [
   { key: 'manage_parties', label: 'Manage Parties & Payments', desc: 'Add/edit customers, suppliers & record payments' },
   { key: 'submit_eod', label: 'Submit Day-End Tally', desc: 'Submit daily physical Cash & UPI count' },
   { key: 'approve_requests', label: 'Approve EOD & Reversals', desc: 'Approve/reject EOD closings, reversals & quarantine' },
-  { key: 'view_reports', label: 'View Financial & GST Reports', desc: 'Access Sales, Purchase & HSN summary reports' },
-  { key: 'manage_users', label: 'Manage Operator Accounts', desc: 'Create/enable/disable Operator logins' }
+  { key: 'view_reports', label: 'View Financial & GST Reports', desc: 'Access Sales, Purchase & HSN summary reports' }
 ];
 
 export const ALL_PERM_KEYS = PERMISSION_CATALOG.map(p => p.key);
@@ -27,8 +26,7 @@ export function defaultPermissionsForRole(role) {
       manage_parties: false,
       submit_eod: false,
       approve_requests: false,
-      view_reports: true,
-      manage_users: true
+      view_reports: true
     };
   }
   if (r === 'ADMIN') {
@@ -46,8 +44,7 @@ export function defaultPermissionsForRole(role) {
     manage_parties: false,
     submit_eod: true,
     approve_requests: false,
-    view_reports: false,
-    manage_users: false
+    view_reports: false
   };
 }
 
@@ -73,7 +70,6 @@ export function resolvePermissions(user) {
     merged.view_inventory = true;
     merged.view_purchase_cost = true;
     merged.view_reports = true;
-    merged.manage_users = true;
   }
   return merged;
 }

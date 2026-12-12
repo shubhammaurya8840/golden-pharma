@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { nextCounter, query, withTx } from '../db.js';
 import {
+  decryptPassword,
+  encryptPassword,
   hashPassword,
   nowStamp,
   requireAuth,
@@ -15,7 +17,7 @@ import {
 } from '../security.js';
 import { hasPerm, resolvePermissions } from '../permissions.js';
 import { deductStockTx } from './inventory.js';
-import { TODAY, addDays, getBatchTotalBase, isDLExpired, round2, tabsPerCarton } from '../utils/pharmaMath.js';
+import { getTodayStr, addDays, getBatchTotalBase, isDLExpired, round2, tabsPerCarton } from '../utils/pharmaMath.js';
 
 export const erpRouter = express.Router();
 
@@ -87,7 +89,6 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
     const isAdminOrSuper = user.role === 'ADMIN' || isSuper;
     const canSeePurchases = isSuper || hasPerm(user, 'create_purchase') || hasPerm(user, 'view_purchase_cost');
     const canSeeParties = isSuper || hasPerm(user, 'manage_parties');
-    const canManageUsers = isSuper || hasPerm(user, 'manage_users');
     const channel = user.panel_scope === 'RETAIL' ? 'RETAIL' : 'WHOLESALE';
 
     const [
@@ -101,8 +102,6 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
       retRes,
       qrnRes,
       crRes,
-      audRes,
-      audLineRes,
       dcRes,
       slRes,
       plRes,
@@ -111,22 +110,20 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
     ] = await Promise.all([
       query('SELECT * FROM shops ORDER BY shop_id ASC LIMIT 1'),
       query('SELECT id, name FROM medicine_categories ORDER BY name ASC'),
-      query('SELECT * FROM medicines WHERE is_active = TRUE ORDER BY name ASC'),
-      query('SELECT * FROM batches ORDER BY expiry_date ASC'),
+      query('SELECT * FROM medicines WHERE is_active = TRUE ORDER BY created_at DESC, id DESC'),
+      query('SELECT * FROM batches ORDER BY updated_at DESC, id DESC'),
       isSuper || canSeeParties
         ? (isSuper
-            ? query('SELECT * FROM parties ORDER BY name ASC')
-            : query('SELECT * FROM parties WHERE panel_scope = $1 ORDER BY name ASC', [channel]))
-        : query("SELECT * FROM parties WHERE panel_scope = $1 AND type = 'Customer' ORDER BY name ASC", [channel]),
+            ? query('SELECT * FROM parties ORDER BY created_at DESC, id DESC')
+            : query('SELECT * FROM parties WHERE panel_scope = $1 ORDER BY created_at DESC, id DESC', [channel]))
+        : query("SELECT * FROM parties WHERE panel_scope = $1 AND type = 'Customer' ORDER BY created_at DESC, id DESC", [channel]),
       isSuper
         ? query('SELECT * FROM sales_invoices ORDER BY created_at DESC, id DESC')
         : query('SELECT * FROM sales_invoices WHERE channel = $1 ORDER BY created_at DESC, id DESC', [channel]),
       query('SELECT * FROM sales_invoice_items ORDER BY id ASC'),
-      query('SELECT * FROM sales_returns ORDER BY created_at DESC'),
+      query('SELECT * FROM sales_returns ORDER BY created_at DESC, id DESC'),
       query('SELECT * FROM quarantine_items ORDER BY id DESC'),
       query('SELECT * FROM cancel_requests ORDER BY created_at DESC, id DESC'),
-      query('SELECT * FROM blind_audits ORDER BY triggered_at DESC, id DESC'),
-      query('SELECT * FROM blind_audit_lines ORDER BY id ASC'),
       query('SELECT * FROM day_closings ORDER BY business_date DESC'),
       isAdminOrSuper
         ? query('SELECT * FROM stock_ledger ORDER BY created_at DESC LIMIT 200')
@@ -191,11 +188,18 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
       }));
     }
 
-    if (canManageUsers) {
-      const uRes = isSuper
-        ? await query('SELECT id, username, role, panel_scope, name, title, is_active, permissions, created_at FROM users ORDER BY id ASC')
-        : await query("SELECT id, username, role, panel_scope, name, title, is_active, created_at FROM users WHERE role = 'OPERATOR' ORDER BY id ASC");
-      users = uRes.rows.map(u => (isSuper ? { ...u, permissions: resolvePermissions(u) } : u));
+    if (isSuper) {
+      const uRes = await query(
+        'SELECT id, username, role, panel_scope, name, title, is_active, permissions, password_enc, created_at FROM users ORDER BY created_at DESC, id DESC'
+      );
+      users = uRes.rows.map(u => {
+        const { password_enc, ...rest } = u;
+        return {
+          ...rest,
+          visible_password: decryptPassword(password_enc),
+          permissions: resolvePermissions(u)
+        };
+      });
     }
 
     const invItemsMap = new Map();
@@ -210,20 +214,6 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
         amount: Number(it.amount)
       });
       invItemsMap.set(it.invoice_id, list);
-    }
-
-    const audLinesMap = new Map();
-    for (const l of audLineRes.rows) {
-      const list = audLinesMap.get(l.audit_id) || [];
-      list.push({
-        ...l,
-        // Never leak expected system_base to OPERATOR
-        system_base: isSuper || hasPerm(user, 'approve_requests') ? Number(l.system_base) : null,
-        counted_base: l.counted_base === null ? null : Number(l.counted_base),
-        diff_base: l.diff_base === null ? null : Number(l.diff_base),
-        loss_value: Number(l.loss_value || 0)
-      });
-      audLinesMap.set(l.audit_id, list);
     }
 
     const counters = {};
@@ -300,11 +290,7 @@ erpRouter.get('/state', requireAuth, async (req, res, next) => {
         credit_amount: Number(q.credit_amount)
       })),
       cancel_requests: crRes.rows,
-      blind_audits: audRes.rows.map(a => ({
-        ...a,
-        total_loss_value: Number(a.total_loss_value || 0),
-        lines: audLinesMap.get(a.id) || []
-      })),
+      blind_audits: [],
       day_closings: dcRes.rows.map(dc => ({
         ...dc,
         expected_cash: Number(dc.expected_cash),
@@ -339,12 +325,13 @@ erpRouter.post('/sales', requireAuth, requirePermission('create_sales'), async (
     }
 
     const invoice = await withTx(async client => {
+      const today = getTodayStr();
       // Check Day-End Lock
       const lockRes = await client.query(
         `SELECT business_date, status FROM day_closings
          WHERE shop_id = $1 AND ((business_date < $2 AND status IN ('PENDING', 'MISMATCHED')) OR (business_date = $2 AND status = 'MISMATCHED'))
          LIMIT 1`,
-        [shopId, TODAY]
+        [shopId, today]
       );
       if (lockRes.rows[0]) {
         throw Object.assign(
@@ -426,14 +413,14 @@ erpRouter.post('/sales', requireAuth, requirePermission('create_sales'), async (
       const grandTotal = round2(subtotal + totalGst);
       const paidAmt = round2(Math.min(grandTotal, Math.max(0, Number(p.paid) || 0)));
       const payMode = p.payMode || 'UPI';
-      const dueDate = addDays(TODAY, 15);
+      const dueDate = addDays(today, 15);
 
       await deductStockTx(client, { shopId, channel, refDoc: invId, user: req.user, items: deductPayload });
 
       await client.query(
         `INSERT INTO sales_invoices (id, shop_id, channel, date, due_date, party_id, party_name, gst_type, subtotal, total_gst, total, paid, status, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'POSTED',$13)`,
-        [invId, shopId, channel, TODAY, dueDate, cust.id, cust.name, gstType, subtotal, totalGst, grandTotal, paidAmt, req.user.id]
+        [invId, shopId, channel, today, dueDate, cust.id, cust.name, gstType, subtotal, totalGst, grandTotal, paidAmt, req.user.id]
       );
 
       for (const l of computedLines) {
@@ -447,14 +434,14 @@ erpRouter.post('/sales', requireAuth, requirePermission('create_sales'), async (
       await client.query(
         `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,'','',$9)`,
-        [`PL-${Date.now()}-D`, shopId, channel, cust.id, TODAY, invId, `Wholesale Bill (${gstType})`, grandTotal, req.user.id]
+        [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-D`, shopId, channel, cust.id, today, invId, `Wholesale Bill (${gstType})`, grandTotal, req.user.id]
       );
 
       if (paidAmt > 0) {
         await client.query(
           `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
            VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,'Paid at billing',$10)`,
-          [`PL-${Date.now()}-C`, shopId, channel, cust.id, TODAY, `${invId}/RCPT`, `Received on Bill (${payMode})`, paidAmt, payMode, req.user.id]
+          [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-C`, shopId, channel, cust.id, today, `${invId}/RCPT`, `Received on Bill (${payMode})`, paidAmt, payMode, req.user.id]
         );
       }
 
@@ -468,8 +455,8 @@ erpRouter.post('/sales', requireAuth, requirePermission('create_sales'), async (
         entity_type: 'SalesInvoice',
         entity_id: invId,
         severity: 'INFO',
-        before_state: 'Draft Bill',
-        after_state: `${invId} (${cust.name} · ₹${grandTotal.toFixed(2)})`,
+        before_state: 'New Sale Bill',
+        after_state: `Billed ${cust.name} for ₹${grandTotal.toFixed(2)} (${paidAmt > 0 ? `Paid ₹${paidAmt.toFixed(2)} via ${payMode}` : 'Credit'})`,
         after_json: { id: invId, party: cust.name, total: grandTotal, paid: paidAmt, lines: computedLines.length }
       });
 
@@ -477,7 +464,7 @@ erpRouter.post('/sales', requireAuth, requirePermission('create_sales'), async (
         id: invId,
         shop_id: shopId,
         channel,
-        date: TODAY,
+        date: today,
         due_date: dueDate,
         party_id: cust.id,
         party_name: cust.name,
@@ -520,7 +507,8 @@ erpRouter.post('/sales/:id/reminder', requireAuth, async (req, res, next) => {
         throw Object.assign(new Error(`Invoice ${inv.id} has already been paid in full.`), { status: 409 });
       }
 
-      await client.query('UPDATE sales_invoices SET reminder_sent_at = $1 WHERE id = $2', [TODAY, inv.id]);
+      const today = getTodayStr();
+      await client.query('UPDATE sales_invoices SET reminder_sent_at = $1 WHERE id = $2', [today, inv.id]);
 
       await writeAuditAndNotify(client, {
         user: req.user,
@@ -530,9 +518,9 @@ erpRouter.post('/sales/:id/reminder', requireAuth, async (req, res, next) => {
         entity_type: 'SalesInvoice',
         entity_id: inv.id,
         severity: 'INFO',
-        before_state: `${inv.id} (${inv.party_name})`,
-        after_state: `15-day reminder sent by ${req.user.name} (Due ₹${dueAmt.toFixed(2)})`,
-        after_json: { invoice_id: inv.id, party_name: inv.party_name, due_amount: dueAmt, sent_date: TODAY },
+        before_state: `${inv.party_name} (${inv.id})`,
+        after_state: `Sent overdue payment reminder for ₹${dueAmt.toFixed(2)}`,
+        after_json: { invoice_id: inv.id, party_name: inv.party_name, due_amount: dueAmt, sent_date: today },
         notify: {
           target_roles: ['ADMIN', 'SUPERADMIN'],
           title: `15-Day Payment Reminder (${inv.id})`,
@@ -573,7 +561,7 @@ erpRouter.post(
         const purId = `PUR-0${purNum}`;
         const isIGST = sup.state_code !== shop.state_code;
         const gstType = isIGST ? 'IGST' : 'CGST+SGST';
-        const invDate = p.date || TODAY;
+        const invDate = p.date || getTodayStr();
 
         let subtotal = 0;
         let totalGst = 0;
@@ -692,14 +680,14 @@ erpRouter.post(
         await client.query(
           `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
            VALUES ($1,$2,'WHOLESALE',$3,$4,$5,'Purchase Inward',0,$6,'','',$7)`,
-          [`PL-${Date.now()}-P`, shopId, sup.id, invDate, `${purId} (${p.supplier_inv_no})`, total, req.user.id]
+          [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-P`, shopId, sup.id, invDate, `${purId} (${p.supplier_inv_no})`, total, req.user.id]
         );
 
         if (paid > 0) {
           await client.query(
             `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
              VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,$7,0,$8,'',$9)`,
-            [`PL-${Date.now()}-PP`, shopId, sup.id, invDate, `${purId}/PAY`, `Paid on Purchase (${payMode})`, paid, payMode, req.user.id]
+            [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-PP`, shopId, sup.id, invDate, `${purId}/PAY`, `Paid on Purchase (${payMode})`, paid, payMode, req.user.id]
           );
         }
 
@@ -712,8 +700,8 @@ erpRouter.post(
           entity_type: 'Purchase',
           entity_id: purId,
           severity: 'INFO',
-          before_state: String(p.supplier_inv_no),
-          after_state: `${purId} (${sup.name} · ₹${total.toFixed(2)}, ${pendingCount} pending PO)`,
+          before_state: `Supplier Bill ${p.supplier_inv_no}`,
+          after_state: `Recorded purchase from ${sup.name} for ₹${total.toFixed(2)}`,
           after_json: { id: purId, supplier: sup.name, total, paid, pendingCount }
         });
 
@@ -782,11 +770,12 @@ erpRouter.post(
           bal = totalBase;
         }
 
+        const today = getTodayStr();
         await client.query("UPDATE pending_pos SET pending_strips = 0, status = 'COMPLETED' WHERE id = $1", [po.id]);
         await client.query(
           `INSERT INTO purchases (id, shop_id, date, supplier_id, supplier_name, supplier_inv_no, gst_type, subtotal, total_gst, total, paid, created_by)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11)`,
-          [purId, po.shop_id, TODAY, po.supplier_id, sup?.name || po.supplier_name, `${po.id}-REC`, isIGST ? 'IGST' : 'CGST+SGST', taxable, gstAmt, amount, req.user.id]
+          [purId, po.shop_id, today, po.supplier_id, sup?.name || po.supplier_name, `${po.id}-REC`, isIGST ? 'IGST' : 'CGST+SGST', taxable, gstAmt, amount, req.user.id]
         );
         await client.query(
           `INSERT INTO purchase_items (purchase_id, medicine_id, medicine_name, batch_no, expiry_date, ordered_strips, received_strips, free_strips, rate_per_strip, gst_rate, taxable, gst_amt, amount)
@@ -796,12 +785,12 @@ erpRouter.post(
         await client.query(
           `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
            VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,0,$7,$8,$9,$10)`,
-          [`SL-${Date.now()}`, po.shop_id, batchId, med.name, po.batch_no, totalBase, bal, `${purId}/${po.id}`, req.user.id, TODAY]
+          [`SL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, po.shop_id, batchId, med.name, po.batch_no, totalBase, bal, `${purId}/${po.id}`, req.user.id, today]
         );
         await client.query(
           `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
            VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,0,$7,'','',$8)`,
-          [`PL-${Date.now()}`, po.shop_id, po.supplier_id, TODAY, `${purId} (${po.id})`, `Pending PO Supply Received (${po.pending_strips} Str)`, amount, req.user.id]
+          [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, po.shop_id, po.supplier_id, today, `${purId} (${po.id})`, `Pending PO Supply Received (${po.pending_strips} Str)`, amount, req.user.id]
         );
         await recalcPartySql(client, po.supplier_id);
 
@@ -812,8 +801,8 @@ erpRouter.post(
           entity_type: 'PendingPO',
           entity_id: po.id,
           severity: 'WARN',
-          before_state: `${po.id} (${po.pending_strips} Str Pending)`,
-          after_state: `${purId} Completed`,
+          before_state: `${po.id} (${po.pending_strips} strips pending)`,
+          after_state: `Received ${po.pending_strips} strips on ${purId} from ${sup?.name || po.supplier_name}`,
           after_json: { po_id: po.id, purchase_id: purId, received_strips: po.pending_strips, amount }
         });
         return { purId, poId: po.id };
@@ -848,8 +837,13 @@ erpRouter.post('/returns', requireAuth, requirePermission('edit_delete_sales'), 
       const line = lineRes.rows[0];
       if (!line) throw Object.assign(new Error('Line item not found on original invoice.'), { status: 404 });
 
+      const today = getTodayStr();
       const prevRet = await client.query(
-        'SELECT COALESCE(SUM(qty_base), 0)::int AS q FROM sales_returns WHERE sales_invoice_id = $1 AND batch_id = $2',
+        `SELECT COALESCE(SUM(sr.qty_base), 0)::int AS q
+         FROM sales_returns sr
+         LEFT JOIN quarantine_items qi ON qi.return_id = sr.id
+         WHERE sr.sales_invoice_id = $1 AND sr.batch_id = $2
+           AND COALESCE(qi.status, 'QUARANTINE') <> 'REJECTED_SCRAP'`,
         [inv.id, p.batch_id]
       );
       const maxRemaining = Number(line.base_qty) - Number(prevRet.rows[0].q || 0);
@@ -870,19 +864,13 @@ erpRouter.post('/returns', requireAuth, requirePermission('edit_delete_sales'), 
       await client.query(
         `INSERT INTO sales_returns (id, shop_id, sales_invoice_id, party_id, party_name, medicine_id, medicine_name, batch_id, batch_no, expiry_date, qty_base, original_rate_per_base, gst_rate, credit_amount, reason, date, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
-        [retId, inv.shop_id, inv.id, inv.party_id, inv.party_name, line.medicine_id, line.medicine_name, line.batch_id, line.batch_no, line.expiry_date, qtyBase, origRate, gstRate, creditAmount, String(p.reason).trim(), TODAY, req.user.id]
+        [retId, inv.shop_id, inv.id, inv.party_id, inv.party_name, line.medicine_id, line.medicine_name, line.batch_id, line.batch_no, line.expiry_date, qtyBase, origRate, gstRate, creditAmount, String(p.reason).trim(), today, req.user.id]
       );
       await client.query(
         `INSERT INTO quarantine_items (id, shop_id, return_id, sales_invoice_id, party_name, medicine_id, medicine_name, batch_id, batch_no, expiry_date, qty_base, credit_amount, reason, status)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'QUARANTINE')`,
         [qrnId, inv.shop_id, retId, inv.id, inv.party_name, line.medicine_id, line.medicine_name, line.batch_id, line.batch_no, line.expiry_date, qtyBase, creditAmount, String(p.reason).trim()]
       );
-      await client.query(
-        `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,'',$9,$10)`,
-        [`PL-${Date.now()}`, inv.shop_id, inv.channel, inv.party_id, TODAY, retId, `Sales Return (Orig Rate · ${inv.id})`, creditAmount, String(p.reason).trim(), req.user.id]
-      );
-      await recalcPartySql(client, inv.party_id);
 
       await writeAuditAndNotify(client, {
         user: req.user,
@@ -892,13 +880,13 @@ erpRouter.post('/returns', requireAuth, requirePermission('edit_delete_sales'), 
         entity_type: 'SalesReturn',
         entity_id: retId,
         severity: 'WARN',
-        before_state: inv.id,
-        after_state: `${retId}: +${qtyBase} base -> Quarantine (${qrnId})`,
+        before_state: `Bill ${inv.id} (${inv.party_name})`,
+        after_state: `Submitted ${qtyBase} tabs of ${line.medicine_name} to Quarantine for Admin check (₹${creditAmount.toFixed(2)} pending credit)`,
         after_json: { retId, qrnId, qtyBase, creditAmount },
         notify: {
           target_roles: ['ADMIN'],
           title: 'Quarantine Inspection Pending',
-          message: `${req.user.name} logged return ${retId} (${line.medicine_name}, ${qtyBase} base) into Quarantine.`,
+          message: `${req.user.name} submitted return ${retId} (${line.medicine_name}, ${qtyBase} tabs, ₹${creditAmount.toFixed(2)}) for Quarantine inspection. Credit holds until approved.`,
           type: 'ALERT',
           ref_doc: qrnId
         }
@@ -913,11 +901,12 @@ erpRouter.post('/returns', requireAuth, requirePermission('edit_delete_sales'), 
   }
 });
 
-// POST /api/v1/quarantine/:id/inspect (Admin / permitted staff only — notifies BOTH Admin & Operator)
+// POST /api/v1/quarantine/:id/inspect (Admin / permitted staff only — restocks & credits Customer ONLY on approval; notifies BOTH Admin & Operator)
 erpRouter.post('/quarantine/:id/inspect', requireAuth, requirePermission('approve_requests'), async (req, res, next) => {
   try {
     const approve = Boolean(req.body?.approve);
     await withTx(async client => {
+      const today = getTodayStr();
       const qRes = await client.query('SELECT * FROM quarantine_items WHERE id = $1 FOR UPDATE', [req.params.id]);
       const q = qRes.rows[0];
       if (!q) throw Object.assign(new Error('Quarantine record not found.'), { status: 404 });
@@ -940,8 +929,21 @@ erpRouter.post('/quarantine/:id/inspect', requireAuth, requirePermission('approv
           await client.query(
             `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
              VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,0,$7,$8,$9,$10)`,
-            [`SL-${Date.now()}`, q.shop_id, q.batch_id, q.medicine_name, q.batch_no, q.qty_base, bal, `${q.return_id}/APPR`, req.user.id, TODAY]
+            [`SL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, q.shop_id, q.batch_id, q.medicine_name, q.batch_no, q.qty_base, bal, `${q.return_id}/APPR`, req.user.id, today]
           );
+        }
+
+        const srRes = await client.query('SELECT * FROM sales_returns WHERE id = $1', [q.return_id]);
+        const sr = srRes.rows[0];
+        if (sr && sr.party_id) {
+          const invChRes = await client.query('SELECT channel FROM sales_invoices WHERE id = $1', [sr.sales_invoice_id]);
+          const channel = invChRes.rows[0]?.channel || 'WHOLESALE';
+          await client.query(
+            `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,'',$9,$10)`,
+            [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, q.shop_id, channel, sr.party_id, today, q.return_id, `Sales Return Approved (${q.sales_invoice_id})`, q.credit_amount, sr.reason || q.reason, req.user.id]
+          );
+          await recalcPartySql(client, sr.party_id);
         }
       }
 
@@ -958,14 +960,18 @@ erpRouter.post('/quarantine/:id/inspect', requireAuth, requirePermission('approv
         entity_type: 'Quarantine',
         entity_id: q.id,
         severity: 'WARN',
-        before_state: `${q.return_id} (QUARANTINE)`,
-        after_state: approve ? `+${q.qty_base} Restocked` : 'Scrapped',
+        before_state: `${q.return_id} (${q.medicine_name}) awaiting inspection`,
+        after_state: approve
+          ? `Approved: +${q.qty_base} tabs restocked & ₹${Number(q.credit_amount).toFixed(2)} credited to ${q.party_name}`
+          : `Rejected / Scrapped: ${q.qty_base} tabs discarded (no stock or Khata credit)`,
         before_json: { status: 'QUARANTINE', qty_base: q.qty_base },
         after_json: { status: nextStatus },
         notify: {
           target_roles: ['ADMIN', 'OPERATOR'],
-          title: approve ? 'Quarantine Approved' : 'Quarantine Scrapped',
-          message: `${q.return_id} (${q.medicine_name}, ${q.qty_base} base) ${approve ? 'approved back to stock' : 'marked as scrap'} by ${req.user.name}.`,
+          title: approve ? 'Quarantine Approved & Restocked' : 'Quarantine Return Rejected',
+          message: approve
+            ? `${q.return_id} (${q.medicine_name}, ${q.qty_base} tabs) approved by ${req.user.name} — stock added back & ₹${Number(q.credit_amount).toFixed(2)} credited to ${q.party_name}.`
+            : `${q.return_id} (${q.medicine_name}, ${q.qty_base} tabs) marked as Scrap by ${req.user.name} — no stock or Khata credit applied.`,
           type: 'APPROVAL',
           ref_doc: q.return_id
         }
@@ -1005,12 +1011,13 @@ erpRouter.post('/cancel-requests', requireAuth, requirePermission('edit_delete_s
         );
       }
 
+      const today = getTodayStr();
       const crNum = await nextCounter(client, inv.shop_id, 'cr', 2);
       const id = `CR-${crNum}`;
       await client.query(
         `INSERT INTO cancel_requests (id, shop_id, doc_type, doc_id, requested_by, requested_by_name, reason, status, created_at)
          VALUES ($1,$2,'Sales Invoice',$3,$4,$5,$6,'PENDING',$7)`,
-        [id, inv.shop_id, docId, req.user.id, req.user.name, reason, TODAY]
+        [id, inv.shop_id, docId, req.user.id, req.user.name, reason, today]
       );
 
       await writeAuditAndNotify(client, {
@@ -1050,6 +1057,7 @@ erpRouter.post('/cancel-requests/:id/review', requireAuth, requirePermission('ap
   try {
     const approve = Boolean(req.body?.approve);
     await withTx(async client => {
+      const today = getTodayStr();
       const crRes = await client.query('SELECT * FROM cancel_requests WHERE id = $1 FOR UPDATE', [req.params.id]);
       const cr = crRes.rows[0];
       if (!cr) throw Object.assign(new Error('Reversal request not found.'), { status: 404 });
@@ -1079,7 +1087,7 @@ erpRouter.post('/cancel-requests/:id/review', requireAuth, requirePermission('ap
               await client.query(
                 `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
                  VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,$10,$11)`,
-                [`SL-${Date.now()}-${i}`, inv.shop_id, inv.channel, it.batch_id, it.medicine_name, it.batch_no, it.base_qty, bal, `${inv.id}/REV`, req.user.id, TODAY]
+                [`SL-${Date.now()}-${i}-${crypto.randomBytes(2).toString('hex')}`, inv.shop_id, inv.channel, it.batch_id, it.medicine_name, it.batch_no, it.base_qty, bal, `${inv.id}/REV`, req.user.id, today]
               );
             }
           }
@@ -1087,7 +1095,7 @@ erpRouter.post('/cancel-requests/:id/review', requireAuth, requirePermission('ap
           await client.query(
             `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
              VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,'',$9,$10)`,
-            [`PL-${Date.now()}`, inv.shop_id, inv.channel, inv.party_id, TODAY, `${inv.id}/REV`, `Invoice Reversed (${cr.id})`, creditRev, cr.reason, req.user.id]
+            [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, inv.shop_id, inv.channel, inv.party_id, today, `${inv.id}/REV`, `Invoice Reversed (${cr.id})`, creditRev, cr.reason, req.user.id]
           );
           await recalcPartySql(client, inv.party_id);
         }
@@ -1150,7 +1158,7 @@ erpRouter.post('/audits', requireAuth, requirePermission('approve_requests'), as
       await client.query(
         `INSERT INTO blind_audits (id, shop_id, rack_id, triggered_by, triggered_at, status, total_loss_value)
          VALUES ($1,$2,$3,$4,$5,'OPEN',0)`,
-        [id, shopId, rackId, req.user.id, TODAY]
+        [id, shopId, rackId, req.user.id, getTodayStr()]
       );
 
       for (const b of active) {
@@ -1269,7 +1277,7 @@ erpRouter.post('/audits/:id/ack', requireAuth, requirePermission('approve_reques
 erpRouter.post('/day-closings', requireAuth, requirePermission('submit_eod'), async (req, res, next) => {
   try {
     const shopId = req.body?.shop_id || 'SHOP-1';
-    const targetDate = String(req.body?.business_date || TODAY);
+    const targetDate = String(req.body?.business_date || getTodayStr());
     const actualCash = round2(Number(req.body?.actual_cash) || 0);
     const actualUpi = round2(Number(req.body?.actual_upi) || 0);
     const note = String(req.body?.note || '').trim();
@@ -1351,8 +1359,10 @@ erpRouter.post('/day-closings', requireAuth, requirePermission('submit_eod'), as
         entity_type: 'DayClosing',
         entity_id: targetDate,
         severity: match ? 'INFO' : 'CRITICAL',
-        before_state: `Expected Cash ₹${sysCash}, UPI ₹${sysUpi}`,
-        after_state: `${status} (Actual Cash ₹${actualCash}, UPI ₹${actualUpi})`,
+        before_state: `Expected Cash ₹${sysCash.toFixed(2)}, UPI ₹${sysUpi.toFixed(2)}`,
+        after_state: match
+          ? `Submitted Cash ₹${actualCash.toFixed(2)}, UPI ₹${actualUpi.toFixed(2)} for Admin Approval`
+          : `Mismatch lock triggered — Counted Cash ₹${actualCash.toFixed(2)}, UPI ₹${actualUpi.toFixed(2)}`,
         after_json: { business_date: targetDate, status, sysCash, sysUpi, actualCash, actualUpi },
         notify: {
           target_roles: ['ADMIN'],
@@ -1407,8 +1417,8 @@ async function handleClosingReview(req, res, next) {
         entity_type: 'DayClosing',
         entity_id: dc.business_date,
         severity: dc.status === 'MISMATCHED' || isReject ? 'CRITICAL' : 'WARN',
-        before_state: `${dc.business_date} (${dc.status})`,
-        after_state: `${nextStatus} by ${req.user.name}`,
+        before_state: `Closing ${dc.business_date} awaiting review`,
+        after_state: isReject ? `Returned to Operator for re-entry` : `Approved Day-End Cash & UPI Tally`,
         before_json: { status: dc.status, expected_cash: dc.expected_cash, actual_cash: dc.actual_cash },
         after_json: { status: nextStatus, reviewed_by: req.user.id },
         notify: {
@@ -1448,7 +1458,7 @@ erpRouter.post('/parties', requireAuth, requirePermission('manage_parties'), asy
       await client.query(
         `INSERT INTO parties (id, shop_id, panel_scope, name, type, mobile, state, state_code, gstin, dl_no, dl_expiry, opening_balance, current_balance)
          VALUES ($1,'SHOP-1',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)`,
-        [id, scope, name, p.type, String(p.mobile || ''), String(p.state || 'Uttar Pradesh'), gstin.slice(0, 2) || '09', gstin, String(p.dlNo || ''), String(p.dlExpiry || addDays(TODAY, 365)), opening]
+        [id, scope, name, p.type, String(p.mobile || ''), String(p.state || 'Uttar Pradesh'), gstin.slice(0, 2) || '09', gstin, String(p.dlNo || ''), String(p.dlExpiry || addDays(getTodayStr(), 365)), opening]
       );
       await writeAuditAndNotify(client, {
         user: req.user,
@@ -1458,7 +1468,7 @@ erpRouter.post('/parties', requireAuth, requirePermission('manage_parties'), asy
         entity_id: id,
         severity: 'WARN',
         before_state: 'New Party',
-        after_state: `${name} (${p.type})`,
+        after_state: `Added ${p.type}: ${name}`,
         after_json: { id, name, type: p.type, gstin, dlNo: p.dlNo }
       });
       return { id, name };
@@ -1494,8 +1504,8 @@ erpRouter.put('/parties/:id', requireAuth, requirePermission('manage_parties'), 
         entity_type: 'Party',
         entity_id: cur.id,
         severity: 'WARN',
-        before_state: `${cur.name} (DL ${cur.dl_no} Exp ${cur.dl_expiry})`,
-        after_state: `${p.name ?? cur.name} (DL ${p.dlNo ?? cur.dl_no} Exp ${p.dlExpiry ?? cur.dl_expiry}, Bal ₹${newBal})`,
+        before_state: `${cur.name} · DL ${cur.dl_no || 'N/A'}`,
+        after_state: `Updated ${p.name ?? cur.name} (Opening Bal ₹${opening.toFixed(2)})`,
         before_json: cur,
         after_json: { ...p, current_balance: newBal }
       });
@@ -1526,7 +1536,7 @@ erpRouter.post('/payments', requireAuth, requirePermission('manage_parties'), as
       await client.query(
         `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-        [`PL-${Date.now()}`, party.shop_id, party.panel_scope, party.id, TODAY, payRef, `${dir === 'receive' ? 'Payment Received' : 'Payment Paid'} (${mode})`, dir === 'pay' ? amt : 0, dir === 'receive' ? amt : 0, mode, String(p.note || '').trim(), req.user.id]
+        [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, party.shop_id, party.panel_scope, party.id, getTodayStr(), payRef, `${dir === 'receive' ? 'Payment Received' : 'Payment Paid'} (${mode})`, dir === 'pay' ? amt : 0, dir === 'receive' ? amt : 0, mode, String(p.note || '').trim(), req.user.id]
       );
       await recalcPartySql(client, party.id);
 
@@ -1539,7 +1549,7 @@ erpRouter.post('/payments', requireAuth, requirePermission('manage_parties'), as
         entity_id: payRef,
         severity: 'WARN',
         before_state: party.name,
-        after_state: `${payRef}: ₹${amt.toFixed(2)} (${mode})`,
+        after_state: `${dir === 'receive' ? 'Received' : 'Paid'} ₹${amt.toFixed(2)} via ${mode} (${payRef})`,
         after_json: { ref: payRef, party: party.name, direction: dir, amount: amt, mode }
       });
 
@@ -1551,30 +1561,29 @@ erpRouter.post('/payments', requireAuth, requirePermission('manage_parties'), as
   }
 });
 
-// User, Profile & Granular Permissions Management
-// SuperAdmin sees ALL users, edits profile/name/username/password & controls all permissions.
-// Admin (only if manage_users enabled) sees & manages Operators only.
-erpRouter.get('/users', requireAuth, async (req, res, next) => {
+// User, Profile & Granular Permissions Management (SUPERADMIN ONLY)
+erpRouter.get('/users', requireAuth, requireRole('SUPERADMIN'), async (req, res, next) => {
   try {
-    const isSuper = req.user.role === 'SUPERADMIN';
-    if (!isSuper && !hasPerm(req.user, 'manage_users')) {
-      return res.status(403).json({ error: 'Access denied: user management permission required.' });
-    }
-    const r = isSuper
-      ? await query('SELECT id, username, role, panel_scope, name, title, is_active, permissions, created_at FROM users ORDER BY id ASC')
-      : await query("SELECT id, username, role, panel_scope, name, title, is_active, created_at FROM users WHERE role = 'OPERATOR' ORDER BY id ASC");
-    res.json({ users: r.rows.map(u => (isSuper ? { ...u, permissions: resolvePermissions(u) } : u)) });
+    const r = await query(
+      'SELECT id, username, role, panel_scope, name, title, is_active, permissions, password_enc, created_at FROM users ORDER BY created_at DESC, id DESC'
+    );
+    res.json({
+      users: r.rows.map(u => {
+        const { password_enc, ...rest } = u;
+        return {
+          ...rest,
+          visible_password: decryptPassword(password_enc),
+          permissions: resolvePermissions(u)
+        };
+      })
+    });
   } catch (err) {
     next(err);
   }
 });
 
-erpRouter.post('/users', requireAuth, async (req, res, next) => {
+erpRouter.post('/users', requireAuth, requireRole('SUPERADMIN'), async (req, res, next) => {
   try {
-    const isSuper = req.user.role === 'SUPERADMIN';
-    if (!isSuper && !hasPerm(req.user, 'manage_users')) {
-      return res.status(403).json({ error: 'Access denied: user management permission required.' });
-    }
     const p = req.body || {};
     const username = String(p.username || '').trim().toLowerCase();
     const password = String(p.password || '').trim();
@@ -1588,22 +1597,20 @@ erpRouter.post('/users', requireAuth, async (req, res, next) => {
     if (!['ADMIN', 'OPERATOR'].includes(role)) {
       return res.status(400).json({ error: 'Role must be ADMIN or OPERATOR.' });
     }
-    if (!isSuper && role !== 'OPERATOR') {
-      return res.status(403).json({ error: 'Only authorized owners can create Admin accounts.' });
-    }
 
-    const perms = isSuper && p.permissions && typeof p.permissions === 'object'
+    const perms = p.permissions && typeof p.permissions === 'object'
       ? resolvePermissions({ role, permissions: p.permissions })
       : resolvePermissions({ role });
 
     const user = await withTx(async client => {
       const id = `USR-${Date.now().toString().slice(-5)}`;
       const title = String(p.title || (role === 'ADMIN' ? 'Admin' : scope === 'RETAIL' ? 'Retail Staff' : 'Sales Manager')).trim();
+      const pwEnc = encryptPassword(password);
       const ins = await client.query(
-        `INSERT INTO users (id, username, password_hash, role, panel_scope, name, title, is_active, permissions)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,TRUE,$8::jsonb)
-         RETURNING id, username, role, panel_scope, name, title, is_active, permissions`,
-        [id, username, hashPassword(password), role, scope, name, title, JSON.stringify(perms)]
+        `INSERT INTO users (id, username, password_hash, password_enc, role, panel_scope, name, title, is_active, permissions)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,$9::jsonb)
+         RETURNING id, username, role, panel_scope, name, title, is_active, permissions, created_at`,
+        [id, username, hashPassword(password), pwEnc, role, scope, name, title, JSON.stringify(perms)]
       );
       await writeAuditAndNotify(client, {
         user: req.user,
@@ -1611,11 +1618,11 @@ erpRouter.post('/users', requireAuth, async (req, res, next) => {
         entity_type: 'User',
         entity_id: id,
         severity: 'CRITICAL',
-        before_state: 'New Account',
-        after_state: `${username} (${role} · ${scope})`,
+        before_state: 'New Staff Account',
+        after_state: `Created ${role} account for ${name} (${username})`,
         after_json: ins.rows[0]
       });
-      return ins.rows[0];
+      return { ...ins.rows[0], visible_password: password };
     });
     res.status(201).json({ user });
   } catch (err) {
@@ -1624,55 +1631,62 @@ erpRouter.post('/users', requireAuth, async (req, res, next) => {
   }
 });
 
-erpRouter.put('/users/:id', requireAuth, async (req, res, next) => {
+erpRouter.put('/users/:id', requireAuth, requireRole('SUPERADMIN'), async (req, res, next) => {
   try {
-    const isSuper = req.user.role === 'SUPERADMIN';
-    if (!isSuper && !hasPerm(req.user, 'manage_users')) {
-      return res.status(403).json({ error: 'Access denied: user management permission required.' });
-    }
     const p = req.body || {};
     const updated = await withTx(async client => {
       const curRes = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [req.params.id]);
       const cur = curRes.rows[0];
       if (!cur) throw Object.assign(new Error('User not found.'), { status: 404 });
-      if (cur.role === 'SUPERADMIN' && !isSuper) {
-        throw Object.assign(new Error('Access denied.'), { status: 403 });
-      }
-      if (!isSuper && cur.role !== 'OPERATOR') {
-        throw Object.assign(new Error('You can only modify Operator accounts.'), { status: 403 });
-      }
 
       const nextName = String(p.name ?? cur.name).trim() || cur.name;
-      const nextTitle = isSuper ? (String(p.title ?? cur.title).trim() || cur.title) : cur.title;
-      const nextUsername = isSuper && p.username ? String(p.username).trim().toLowerCase() : cur.username;
-      const nextScope = isSuper && p.panel_scope ? String(p.panel_scope).toUpperCase() : cur.panel_scope;
+      const nextTitle = String(p.title ?? cur.title).trim() || cur.title;
+      const nextUsername = p.username ? String(p.username).trim().toLowerCase() : cur.username;
+      const nextScope = p.panel_scope ? String(p.panel_scope).toUpperCase() : cur.panel_scope;
       const nextActive = typeof p.is_active === 'boolean'
         ? (cur.id === req.user.id ? true : p.is_active)
         : cur.is_active;
-      const nextPwHash = p.password ? hashPassword(String(p.password)) : cur.password_hash;
-      const nextPerms = isSuper && p.permissions && typeof p.permissions === 'object'
+      const newPwPlain = String(p.password || '').trim();
+      const nextPwHash = newPwPlain ? hashPassword(newPwPlain) : cur.password_hash;
+      const nextPwEnc = newPwPlain ? encryptPassword(newPwPlain) : (cur.password_enc || '');
+      const nextPerms = p.permissions && typeof p.permissions === 'object'
         ? resolvePermissions({ role: cur.role, permissions: p.permissions })
         : resolvePermissions(cur);
 
       const upd = await client.query(
         `UPDATE users
-         SET is_active = $1, password_hash = $2, name = $3, title = $4, username = $5, panel_scope = $6, permissions = $7::jsonb
-         WHERE id = $8
-         RETURNING id, username, role, panel_scope, name, title, is_active, permissions`,
-        [nextActive, nextPwHash, nextName, nextTitle, nextUsername, nextScope, JSON.stringify(nextPerms), cur.id]
+         SET is_active = $1, password_hash = $2, password_enc = $3, name = $4, title = $5, username = $6, panel_scope = $7, permissions = $8::jsonb
+         WHERE id = $9
+         RETURNING id, username, role, panel_scope, name, title, is_active, permissions, created_at`,
+        [nextActive, nextPwHash, nextPwEnc, nextName, nextTitle, nextUsername, nextScope, JSON.stringify(nextPerms), cur.id]
       );
+
+      const oldPerms = resolvePermissions(cur);
+      const changedPerms = Object.keys(nextPerms).filter(k => Boolean(nextPerms[k]) !== Boolean(oldPerms[k]));
+      const summary = [];
+      if (nextName !== cur.name) summary.push(`Name changed to ${nextName}`);
+      if (nextTitle !== cur.title) summary.push(`Role title updated to ${nextTitle}`);
+      if (nextUsername !== cur.username) summary.push(`Username changed to ${nextUsername}`);
+      if (nextScope !== cur.panel_scope) summary.push(`Panel changed to ${nextScope}`);
+      if (nextActive !== cur.is_active) summary.push(nextActive ? 'Account Enabled' : 'Account Disabled');
+      if (newPwPlain) summary.push('Password changed');
+      if (changedPerms.length) summary.push(`${changedPerms.length} permission setting(s) updated`);
+
       await writeAuditAndNotify(client, {
         user: req.user,
         action_type: 'USER_UPDATED',
         entity_type: 'User',
         entity_id: cur.id,
         severity: 'CRITICAL',
-        before_state: `${cur.name} (@${cur.username}, active=${cur.is_active})`,
-        after_state: `${nextName} (@${nextUsername}, active=${nextActive}${p.password ? ', password reset' : ''})`,
-        before_json: { id: cur.id, name: cur.name, username: cur.username, title: cur.title, is_active: cur.is_active, permissions: resolvePermissions(cur) },
+        before_state: `${cur.name} (${cur.username}) · ${cur.is_active ? 'Active' : 'Disabled'}`,
+        after_state: summary.join(' · ') || 'Account settings saved',
+        before_json: { id: cur.id, name: cur.name, username: cur.username, title: cur.title, is_active: cur.is_active, permissions: oldPerms },
         after_json: { id: cur.id, name: nextName, username: nextUsername, title: nextTitle, is_active: nextActive, permissions: nextPerms }
       });
-      return upd.rows[0];
+      return {
+        ...upd.rows[0],
+        visible_password: newPwPlain || decryptPassword(cur.password_enc)
+      };
     });
     res.json({ user: updated });
   } catch (err) {

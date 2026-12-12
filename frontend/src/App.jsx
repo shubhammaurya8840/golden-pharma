@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { SHOPS } from './data/seedData';
-import { TODAY, addDays, round2 } from './utils/pharmaMath';
+import { getTodayStr, addDays, round2 } from './utils/pharmaMath';
 import { apiRequest, getAuthToken, setAuthToken } from './utils/api';
 import { hasPerm } from './utils/permissions';
 import LoginView from './components/LoginView';
@@ -61,11 +61,11 @@ const NAV_ITEMS = [
   { id: 'sales', label: 'Sales Bill', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'create_sales') },
   { id: 'purchase', label: 'Purchase & PO', allow: u => u.role !== 'SUPERADMIN' && hasPerm(u, 'create_purchase') },
   { id: 'inventory', label: 'Inventory', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'view_inventory') },
-  { id: 'returns', label: 'Returns & Audit', allow: u => u.role !== 'SUPERADMIN' && hasPerm(u, 'edit_delete_sales') },
+  { id: 'returns', label: 'Returns & Cancels', allow: u => u.role !== 'SUPERADMIN' && hasPerm(u, 'edit_delete_sales') },
   { id: 'parties', label: 'Parties & Khata', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'manage_parties') || hasPerm(u, 'create_sales') },
   { id: 'closings', label: 'Closings', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'submit_eod') || hasPerm(u, 'approve_requests') },
   { id: 'reports', label: 'Reports', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'view_reports') },
-  { id: 'users', label: 'Users', allow: u => u.role === 'SUPERADMIN' || hasPerm(u, 'manage_users') },
+  { id: 'users', label: 'Users', allow: u => u.role === 'SUPERADMIN' },
   { id: 'superadmin', label: 'Oversight Logs', allow: u => u.role === 'SUPERADMIN' }
 ];
 
@@ -204,17 +204,18 @@ export default function App() {
   const canManageParties = !isSuper && hasPerm(user, 'manage_parties');
   const canApprove = !isSuper && hasPerm(user, 'approve_requests');
   const canViewReports = isSuper || hasPerm(user, 'view_reports');
-  const canManageUsers = isSuper || hasPerm(user, 'manage_users');
+  const canManageUsers = isSuper;
   const activeShop = db.shop || SHOPS[0];
   const visibleNav = NAV_ITEMS.filter(n => n.allow(user));
   const currentTab = visibleNav.some(n => n.id === tab) ? tab : 'overview';
+  const today = getTodayStr();
 
   // Day-End Lock Evaluation
   const priorPending = db.day_closings.find(
-    c => c.shop_id === activeShop.shop_id && c.business_date < TODAY && (c.status === 'PENDING' || c.status === 'MISMATCHED')
+    c => c.shop_id === activeShop.shop_id && c.business_date < today && (c.status === 'PENDING' || c.status === 'MISMATCHED')
   );
   const todayMismatch = db.day_closings.find(
-    c => c.shop_id === activeShop.shop_id && c.business_date === TODAY && c.status === 'MISMATCHED'
+    c => c.shop_id === activeShop.shop_id && c.business_date === today && c.status === 'MISMATCHED'
   );
   const isDayEndLocked = Boolean(priorPending || todayMismatch);
   const pendingLockReason = priorPending
@@ -276,7 +277,7 @@ export default function App() {
   async function handleCreateSalesReturn(retPayload) {
     try {
       const res = await apiRequest('/returns', { method: 'POST', body: JSON.stringify(retPayload) });
-      toast(`Return ${res.retId} credited & sent to Quarantine (${res.qrnId}).`, 'ok');
+      toast(`Return ${res.retId} submitted to Quarantine (${res.qrnId}). Credit applies after Admin approval.`, 'ok');
       await refreshState({ silent: true });
     } catch (err) {
       toast(err.message, 'err');
@@ -318,38 +319,6 @@ export default function App() {
         body: JSON.stringify({ approve })
       });
       toast(approve ? `Reversal ${crId} approved & both roles notified.` : `Reversal ${crId} rejected & both roles notified.`, 'info');
-      await refreshState({ silent: true });
-    } catch (err) {
-      toast(err.message, 'err');
-    }
-  }
-
-  async function handleTriggerBlindAudit(rackId) {
-    if (!canApprove) return;
-    try {
-      const res = await apiRequest('/audits', {
-        method: 'POST',
-        body: JSON.stringify({ shop_id: activeShop.shop_id, rack_id: rackId })
-      });
-      toast(`Rack Stock Audit ${res.id} opened for ${rackId}.`, 'info');
-      await refreshState({ silent: true });
-    } catch (err) {
-      toast(err.message, 'err');
-    }
-  }
-
-  async function handleSubmitBlindAudit(auditId, countedRows) {
-    try {
-      const res = await apiRequest(`/audits/${auditId}/submit`, {
-        method: 'POST',
-        body: JSON.stringify({ counted_rows: countedRows })
-      });
-      toast(
-        res.total_loss_value > 0
-          ? `Audit submitted — Shortage loss of ₹${res.total_loss_value.toFixed(2)} alerted!`
-          : `Audit ${auditId} verified with zero variance.`,
-        res.total_loss_value > 0 ? 'err' : 'ok'
-      );
       await refreshState({ silent: true });
     } catch (err) {
       toast(err.message, 'err');
@@ -522,17 +491,6 @@ export default function App() {
     }
   }
 
-  async function handleAckAudit(auditId) {
-    if (!canApprove) return;
-    try {
-      await apiRequest(`/audits/${auditId}/ack`, { method: 'POST' });
-      toast('Audit alert marked as reviewed.', 'ok');
-      await refreshState({ silent: true });
-    } catch (err) {
-      toast(err.message, 'err');
-    }
-  }
-
   async function markNotificationRead(id) {
     try {
       await apiRequest(`/notifications/${id}/read`, { method: 'POST' });
@@ -645,7 +603,6 @@ export default function App() {
                   onOpenDoc={setOpenDoc}
                   onOpenPayment={openPaymentModal}
                   onMarkNotifRead={markNotificationRead}
-                  onAckAudit={handleAckAudit}
                 />
               )}
 
@@ -708,8 +665,6 @@ export default function App() {
                   user={user}
                   onCreateSalesReturn={handleCreateSalesReturn}
                   onCreateCancelRequest={handleCreateCancelRequest}
-                  onTriggerBlindAudit={handleTriggerBlindAudit}
-                  onSubmitBlindAudit={handleSubmitBlindAudit}
                   onToast={toast}
                 />
               )}
@@ -833,235 +788,29 @@ export default function App() {
 
       {/* Add / Edit Medicine Modal */}
       {medModal && (
-        <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setMedModal(null); }}>
-          <div className="modal">
-            <div className="modal-head">
-              <h3 className="panel-title">{medModal.mode === 'edit' ? 'Edit Medicine Master' : 'Add New Medicine'}</h3>
-              <button type="button" className="btn btn-glass btn--xs" onClick={() => setMedModal(null)}>Close</button>
-            </div>
-            <form onSubmit={saveMedicineModal}>
-              <div className="modal-body stack-sm">
-                <div className="grid-3">
-                  <div className="field">
-                    <label className="label">Medicine Name</label>
-                    <input name="medName" required className="input" defaultValue={medModal.data?.name || ''} />
-                  </div>
-                  <div className="field">
-                    <label className="label">Brand / Manufacturer</label>
-                    <input name="brand" required className="input" defaultValue={medModal.data?.brand || ''} />
-                  </div>
-                  <div className="field">
-                    <label className="label">Category</label>
-                    <input
-                      name="category"
-                      list="gp-cat-list"
-                      className="input"
-                      defaultValue={medModal.data?.category || (db.categories[0]?.name || 'General Medicine')}
-                    />
-                    <datalist id="gp-cat-list">
-                      {(db.categories || []).map(c => <option key={c.id} value={c.name} />)}
-                    </datalist>
-                  </div>
-                </div>
-                <div className="grid-4">
-                  <div className="field">
-                    <label className="label">Base Unit</label>
-                    <select name="baseUnit" className="select" defaultValue={medModal.data?.base_unit || 'Tablet'}>
-                      <option>Tablet</option>
-                      <option>Capsule</option>
-                      <option>Vial</option>
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label className="label">Tabs / Strip</label>
-                    <input name="tabsPerStrip" type="number" min="1" required className="input num" defaultValue={medModal.data?.tabs_per_strip || 10} />
-                  </div>
-                  <div className="field">
-                    <label className="label">Strips / Carton</label>
-                    <input name="stripsPerBox" type="number" min="1" required className="input num" defaultValue={medModal.data?.strips_per_box || 10} />
-                  </div>
-                  <div className="field">
-                    <label className="label">Rack ID</label>
-                    <input name="rackId" required className="input mono" defaultValue={medModal.data?.rack_id || 'RACK-A01'} />
-                  </div>
-                </div>
-                <div className="grid-4">
-                  <div className="field">
-                    <label className="label">HSN</label>
-                    <input name="hsn" required className="input mono" defaultValue={medModal.data?.hsn || '30049099'} />
-                  </div>
-                  <div className="field">
-                    <label className="label">GST %</label>
-                    <select name="gstRate" className="select" defaultValue={medModal.data?.gst_rate || 12}>
-                      <option value={0}>0%</option>
-                      <option value={5}>5%</option>
-                      <option value={12}>12%</option>
-                      <option value={18}>18%</option>
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label className="label">MRP / Strip (₹)</label>
-                    <input name="mrp" type="number" step="0.5" required className="input num" defaultValue={medModal.data?.mrp_per_strip || 100} />
-                  </div>
-                  <div className="field">
-                    <label className="label">PTR / Strip (₹)</label>
-                    <input name="ptr" type="number" step="0.5" required className="input num" defaultValue={medModal.data?.ptr_per_strip || 75} />
-                  </div>
-                </div>
-                <div className="grid-2">
-                  <div className="field">
-                    <label className="label">Barcode</label>
-                    <input name="barcode" className="input mono" defaultValue={medModal.data?.barcode || `GP-${Math.floor(1000 + Math.random() * 9000)}`} />
-                  </div>
-                  <div className="field">
-                    <label className="label">Min Alert (Base Units)</label>
-                    <input name="minBase" type="number" min="0" required className="input num" defaultValue={medModal.data?.min_base_qty || 300} />
-                  </div>
-                </div>
-
-                {medModal.mode === 'add' ? (
-                  <div className="glass-well stack-sm" style={{ padding: '12px 14px', marginTop: 4 }}>
-                    <div className="cell-title" style={{ fontSize: 12.5 }}>
-                      Batch, Expiry &amp; Opening Stock (Supplier Optional)
-                    </div>
-                    <div className="grid-3">
-                      <div className="field">
-                        <label className="label">Batch No.</label>
-                        <input name="openingBatchNo" className="input mono" placeholder="Auto or e.g. BT-2612" />
-                      </div>
-                      <div className="field">
-                        <label className="label">Expiry Date</label>
-                        <input name="expiryDate" type="date" className="input" min={TODAY} defaultValue={addDays(TODAY, 365)} />
-                      </div>
-                      <div className="field">
-                        <label className="label">Supplier (Optional)</label>
-                        <select name="supplierId" className="select" defaultValue="">
-                          <option value="">-- Optional (Opening Stock) --</option>
-                          {db.parties.filter(p => p.type === 'Supplier').map(s => (
-                            <option key={s.id} value={s.id}>{s.name}</option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                    <div className="grid-3">
-                      <div className="field">
-                        <label className="label">Cartons</label>
-                        <input name="openingCartons" type="number" min="0" className="input num" defaultValue={0} />
-                      </div>
-                      <div className="field">
-                        <label className="label">Strips</label>
-                        <input name="openingStrips" type="number" min="0" className="input num" defaultValue={0} />
-                      </div>
-                      <div className="field">
-                        <label className="label">Pur. Rate / Strip (₹)</label>
-                        <input name="purchaseRate" type="number" step="0.01" min="0" className="input num" placeholder="Auto 85% PTR" />
-                      </div>
-                    </div>
-                  </div>
-                ) : (() => {
-                  const medBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id && b.medicine_id === medModal.data?.id);
-                  return (
-                    <div className="glass-well stack-xs" style={{ padding: '10px 14px', marginTop: 4 }}>
-                      <div className="toolbar">
-                        <div className="cell-title" style={{ fontSize: 12.5 }}>
-                          Existing Batches &amp; Expiry ({medBatches.length})
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btn-tint btn--xs"
-                          onClick={() => {
-                            const targetMed = medModal.data;
-                            setMedModal(null);
-                            setStockModal(targetMed);
-                          }}
-                        >
-                          + Add Stock / Expiry
-                        </button>
-                      </div>
-                      {medBatches.length === 0 ? (
-                        <div className="cell-sub">No batches added yet. Click &quot;+ Add Stock / Expiry&quot; to add batch &amp; expiry date.</div>
-                      ) : (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                          {medBatches.map(b => (
-                            <span key={b.id} className="badge badge--neutral mono">
-                              {b.batch_no} · Exp {b.expiry_date} ({b.sealed_cartons}C+{b.open_base_qty}U)
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-              <div className="modal-foot">
-                <button type="button" className="btn btn-glass" onClick={() => setMedModal(null)}>Cancel</button>
-                <button type="submit" className="btn btn-primary">Save Medicine</button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <MedicineFormModal
+          medModal={medModal}
+          db={db}
+          activeShop={activeShop}
+          today={today}
+          onClose={() => setMedModal(null)}
+          onSubmit={saveMedicineModal}
+          onSwitchToStock={targetMed => {
+            setMedModal(null);
+            setStockModal(targetMed);
+          }}
+        />
       )}
 
       {/* Add Stock & Expiry Batch Modal */}
       {stockModal && (
-        <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setStockModal(null); }}>
-          <div className="modal" style={{ maxWidth: 540 }}>
-            <div className="modal-head">
-              <div>
-                <h3 className="panel-title">Add Batch &amp; Expiry Stock</h3>
-                <div className="cell-sub">{stockModal.name} · 1C={stockModal.strips_per_box}S · 1S={stockModal.tabs_per_strip} {stockModal.base_unit}s</div>
-              </div>
-              <button type="button" className="btn btn-glass btn--xs" onClick={() => setStockModal(null)}>Close</button>
-            </div>
-            <form onSubmit={saveStockModal}>
-              <div className="modal-body stack-sm">
-                <div className="field">
-                  <label className="label">Supplier (Optional)</label>
-                  <select name="supplierId" className="select" defaultValue="">
-                    <option value="">-- Optional (Direct / Opening Stock without Supplier Bill) --</option>
-                    {db.parties.filter(p => p.type === 'Supplier').map(s => (
-                      <option key={s.id} value={s.id}>{s.name} ({s.state})</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="grid-2">
-                  <div className="field">
-                    <label className="label">Batch No.</label>
-                    <input name="batchNo" required className="input mono" placeholder="e.g. BT-2612" />
-                  </div>
-                  <div className="field">
-                    <label className="label">Expiry Date</label>
-                    <input name="expiryDate" type="date" required min={TODAY} className="input" defaultValue={addDays(TODAY, 365)} />
-                  </div>
-                </div>
-                <div className="grid-2">
-                  <div className="field">
-                    <label className="label">Sealed Cartons</label>
-                    <input name="cartons" type="number" min="0" required className="input num" defaultValue={0} />
-                  </div>
-                  <div className="field">
-                    <label className="label">Strips</label>
-                    <input name="strips" type="number" min="0" required className="input num" defaultValue={0} />
-                  </div>
-                </div>
-                <div className="grid-2">
-                  <div className="field">
-                    <label className="label">Purchase Rate / Strip (₹)</label>
-                    <input name="purchaseRate" type="number" step="0.01" min="0" required className="input num" defaultValue={round2((stockModal.ptr_per_strip || 50) * 0.85)} />
-                  </div>
-                  <div className="field">
-                    <label className="label">Sale Rate (PTS / {stockModal.base_unit} ₹)</label>
-                    <input name="ptsBase" type="number" step="0.01" min="0" required className="input num" defaultValue={round2((stockModal.ptr_per_strip || 50) / Math.max(1, stockModal.tabs_per_strip))} />
-                  </div>
-                </div>
-              </div>
-              <div className="modal-foot">
-                <button type="button" className="btn btn-glass" onClick={() => setStockModal(null)}>Cancel</button>
-                <button type="submit" className="btn btn-primary">Save Batch Stock</button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <StockBatchModal
+          stockModal={stockModal}
+          db={db}
+          today={today}
+          onClose={() => setStockModal(null)}
+          onSubmit={saveStockModal}
+        />
       )}
 
       {/* Add / Edit Party Modal */}
@@ -1113,7 +862,7 @@ export default function App() {
                   </div>
                   <div className="field">
                     <label className="label">DL Expiry Date</label>
-                    <input name="dlExpiry" type="date" required className="input" defaultValue={partyModal.data?.dlExpiry || addDays(TODAY, 365)} />
+                    <input name="dlExpiry" type="date" required className="input" defaultValue={partyModal.data?.dlExpiry || addDays(today, 365)} />
                   </div>
                   <div className="field">
                     <label className="label">Opening Balance (₹)</label>
@@ -1250,6 +999,359 @@ export default function App() {
         {toasts.map(t => (
           <div key={t.id} className={`toast toast--${t.type}`}>{t.msg}</div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+function MedicineFormModal({ medModal, db, activeShop, today, onClose, onSubmit, onSwitchToStock }) {
+  const [baseUnit, setBaseUnit] = useState(medModal.data?.base_unit || 'Tablet');
+  const [tabsPerStrip, setTabsPerStrip] = useState(medModal.data?.tabs_per_strip || 10);
+  const [stripsPerBox, setStripsPerBox] = useState(medModal.data?.strips_per_box || 10);
+  const [ptr, setPtr] = useState(medModal.data?.ptr_per_strip || 75);
+  const [minBase, setMinBase] = useState(medModal.data?.min_base_qty || 300);
+  const [openCartons, setOpenCartons] = useState(0);
+  const [openStrips, setOpenStrips] = useState(0);
+  const [purRate, setPurRate] = useState('');
+
+  const safeTabs = Math.max(1, Number(tabsPerStrip) || 1);
+  const safeSpb = Math.max(1, Number(stripsPerBox) || 1);
+  const totalOpenStrips = Math.max(0, Number(openCartons) || 0) * safeSpb + Math.max(0, Number(openStrips) || 0);
+  const totalOpenBase = totalOpenStrips * safeTabs;
+  const estPurRate = purRate !== '' ? (Number(purRate) || 0) : round2((Number(ptr) || 0) * 0.85);
+  const minStripsEq = round2((Number(minBase) || 0) / safeTabs);
+  const medBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id && b.medicine_id === medModal.data?.id);
+
+  return (
+    <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal">
+        <div className="modal-head">
+          <h3 className="panel-title">{medModal.mode === 'edit' ? 'Edit Medicine Master' : 'Add New Medicine'}</h3>
+          <button type="button" className="btn btn-glass btn--xs" onClick={onClose}>Close</button>
+        </div>
+        <form onSubmit={onSubmit}>
+          <div className="modal-body stack-sm">
+            <div className="grid-3">
+              <div className="field">
+                <label className="label">Medicine Name</label>
+                <input name="medName" required className="input" defaultValue={medModal.data?.name || ''} />
+              </div>
+              <div className="field">
+                <label className="label">Brand / Manufacturer</label>
+                <input name="brand" required className="input" defaultValue={medModal.data?.brand || ''} />
+              </div>
+              <div className="field">
+                <label className="label">Category</label>
+                <input
+                  name="category"
+                  list="gp-cat-list"
+                  className="input"
+                  defaultValue={medModal.data?.category || (db.categories[0]?.name || 'General Medicine')}
+                />
+                <datalist id="gp-cat-list">
+                  {(db.categories || []).map(c => <option key={c.id} value={c.name} />)}
+                </datalist>
+              </div>
+            </div>
+            <div className="grid-4">
+              <div className="field">
+                <label className="label">Base Unit</label>
+                <select
+                  name="baseUnit"
+                  className="select"
+                  value={baseUnit}
+                  onChange={e => setBaseUnit(e.target.value)}
+                >
+                  <option>Tablet</option>
+                  <option>Capsule</option>
+                  <option>Vial</option>
+                </select>
+              </div>
+              <div className="field">
+                <label className="label">{baseUnit}s / Strip</label>
+                <input
+                  name="tabsPerStrip"
+                  type="number"
+                  min="1"
+                  required
+                  className="input num"
+                  value={tabsPerStrip}
+                  onChange={e => setTabsPerStrip(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Strips / Carton</label>
+                <input
+                  name="stripsPerBox"
+                  type="number"
+                  min="1"
+                  required
+                  className="input num"
+                  value={stripsPerBox}
+                  onChange={e => setStripsPerBox(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Rack ID</label>
+                <input name="rackId" required className="input mono" defaultValue={medModal.data?.rack_id || 'RACK-A01'} />
+              </div>
+            </div>
+
+            <div className="notice" style={{ padding: '7px 12px', fontSize: 12 }}>
+              Pack Setup: <strong>1 Carton = {safeSpb} Strips = {safeSpb * safeTabs} {baseUnit}s</strong> · Sale PTS: <strong>₹{round2((Number(ptr) || 0) / safeTabs)}/{baseUnit}</strong>
+            </div>
+
+            <div className="grid-4">
+              <div className="field">
+                <label className="label">HSN</label>
+                <input name="hsn" required className="input mono" defaultValue={medModal.data?.hsn || '30049099'} />
+              </div>
+              <div className="field">
+                <label className="label">GST %</label>
+                <select name="gstRate" className="select" defaultValue={medModal.data?.gst_rate || 12}>
+                  <option value={0}>0%</option>
+                  <option value={5}>5%</option>
+                  <option value={12}>12%</option>
+                  <option value={18}>18%</option>
+                </select>
+              </div>
+              <div className="field">
+                <label className="label">MRP / Strip (₹)</label>
+                <input name="mrp" type="number" step="0.5" required className="input num" defaultValue={medModal.data?.mrp_per_strip || 100} />
+              </div>
+              <div className="field">
+                <label className="label">PTR / Strip (₹)</label>
+                <input
+                  name="ptr"
+                  type="number"
+                  step="0.5"
+                  required
+                  className="input num"
+                  value={ptr}
+                  onChange={e => setPtr(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="grid-2">
+              <div className="field">
+                <label className="label">Barcode</label>
+                <input name="barcode" className="input mono" defaultValue={medModal.data?.barcode || `GP-${Math.floor(1000 + Math.random() * 9000)}`} />
+              </div>
+              <div className="field">
+                <label className="label">Min Alert ({baseUnit}s) · = {minStripsEq} Strips</label>
+                <input
+                  name="minBase"
+                  type="number"
+                  min="0"
+                  required
+                  className="input num"
+                  value={minBase}
+                  onChange={e => setMinBase(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {medModal.mode === 'add' ? (
+              <div className="glass-well stack-sm" style={{ padding: '12px 14px', marginTop: 4 }}>
+                <div className="toolbar" style={{ marginBottom: 0 }}>
+                  <div className="cell-title" style={{ fontSize: 12.5 }}>
+                    Batch, Expiry &amp; Opening Stock (Supplier Optional)
+                  </div>
+                  {totalOpenBase > 0 && (
+                    <span className="badge badge--accent num">
+                      = {totalOpenStrips} Strips ({totalOpenBase} {baseUnit}s)
+                    </span>
+                  )}
+                </div>
+                <div className="grid-3">
+                  <div className="field">
+                    <label className="label">Batch No.</label>
+                    <input name="openingBatchNo" className="input mono" placeholder="Auto or e.g. BT-2612" />
+                  </div>
+                  <div className="field">
+                    <label className="label">Expiry Date</label>
+                    <input name="expiryDate" type="date" className="input" min={today} defaultValue={addDays(today, 365)} />
+                  </div>
+                  <div className="field">
+                    <label className="label">Supplier (Optional)</label>
+                    <select name="supplierId" className="select" defaultValue="">
+                      <option value="">-- Optional (Opening Stock) --</option>
+                      {db.parties.filter(p => p.type === 'Supplier').map(s => (
+                        <option key={s.id} value={s.id}>{s.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="grid-3">
+                  <div className="field">
+                    <label className="label">Cartons</label>
+                    <input
+                      name="openingCartons"
+                      type="number"
+                      min="0"
+                      className="input num"
+                      value={openCartons}
+                      onChange={e => setOpenCartons(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="label">Extra Strips</label>
+                    <input
+                      name="openingStrips"
+                      type="number"
+                      min="0"
+                      className="input num"
+                      value={openStrips}
+                      onChange={e => setOpenStrips(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="label">Pur. Rate / Strip (₹)</label>
+                    <input
+                      name="purchaseRate"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      className="input num"
+                      placeholder={`Auto ₹${round2((Number(ptr) || 0) * 0.85)}`}
+                      value={purRate}
+                      onChange={e => setPurRate(e.target.value)}
+                    />
+                  </div>
+                </div>
+                {totalOpenStrips > 0 && (
+                  <div className="cell-sub num">
+                    Auto Calculation: {openCartons || 0} Carton(s) + {openStrips || 0} Strip(s) = <strong>{totalOpenStrips} Strips</strong> ({totalOpenBase} {baseUnit}s) · Stock Cost ₹{round2(totalOpenStrips * estPurRate).toFixed(2)}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="glass-well stack-xs" style={{ padding: '10px 14px', marginTop: 4 }}>
+                <div className="toolbar">
+                  <div className="cell-title" style={{ fontSize: 12.5 }}>
+                    Existing Batches &amp; Expiry ({medBatches.length})
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-tint btn--xs"
+                    onClick={() => onSwitchToStock(medModal.data)}
+                  >
+                    + Add Stock / Expiry
+                  </button>
+                </div>
+                {medBatches.length === 0 ? (
+                  <div className="cell-sub">No batches added yet. Click &quot;+ Add Stock / Expiry&quot; to add batch &amp; expiry date.</div>
+                ) : (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {medBatches.map(b => (
+                      <span key={b.id} className="badge badge--neutral mono">
+                        {b.batch_no} · Exp {b.expiry_date} ({b.sealed_cartons}C+{b.open_base_qty}U)
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="modal-foot">
+            <button type="button" className="btn btn-glass" onClick={onClose}>Cancel</button>
+            <button type="submit" className="btn btn-primary">Save Medicine</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function StockBatchModal({ stockModal, db, today, onClose, onSubmit }) {
+  const [cartons, setCartons] = useState(0);
+  const [strips, setStrips] = useState(1);
+  const [purchaseRate, setPurchaseRate] = useState(round2((stockModal.ptr_per_strip || 50) * 0.85));
+  const [ptsBase, setPtsBase] = useState(round2((stockModal.ptr_per_strip || 50) / Math.max(1, stockModal.tabs_per_strip)));
+
+  const spb = Math.max(1, Number(stockModal.strips_per_box) || 1);
+  const tps = Math.max(1, Number(stockModal.tabs_per_strip) || 1);
+  const totalStrips = Math.max(0, Number(cartons) || 0) * spb + Math.max(0, Number(strips) || 0);
+  const totalBase = totalStrips * tps;
+
+  return (
+    <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal" style={{ maxWidth: 560 }}>
+        <div className="modal-head">
+          <div>
+            <h3 className="panel-title">Add Batch &amp; Expiry Stock</h3>
+            <div className="cell-sub">{stockModal.name} · 1C={spb}S · 1S={tps} {stockModal.base_unit}s</div>
+          </div>
+          <button type="button" className="btn btn-glass btn--xs" onClick={onClose}>Close</button>
+        </div>
+        <form onSubmit={onSubmit}>
+          <div className="modal-body stack-sm">
+            <div className="field">
+              <label className="label">Supplier (Optional)</label>
+              <select name="supplierId" className="select" defaultValue="">
+                <option value="">-- Optional (Direct / Opening Stock without Supplier Bill) --</option>
+                {db.parties.filter(p => p.type === 'Supplier').map(s => (
+                  <option key={s.id} value={s.id}>{s.name} ({s.state})</option>
+                ))}
+              </select>
+            </div>
+            <div className="grid-2">
+              <div className="field">
+                <label className="label">Batch No.</label>
+                <input name="batchNo" required className="input mono" placeholder="e.g. BT-2612" />
+              </div>
+              <div className="field">
+                <label className="label">Expiry Date</label>
+                <input name="expiryDate" type="date" required min={today} className="input" defaultValue={addDays(today, 365)} />
+              </div>
+            </div>
+            <div className="grid-2">
+              <div className="field">
+                <label className="label">Sealed Cartons (1C = {spb} Str)</label>
+                <input name="cartons" type="number" min="0" required className="input num" value={cartons} onChange={e => setCartons(e.target.value)} />
+              </div>
+              <div className="field">
+                <label className="label">Extra Strips (1S = {tps} {stockModal.base_unit}s)</label>
+                <input name="strips" type="number" min="0" required className="input num" value={strips} onChange={e => setStrips(e.target.value)} />
+              </div>
+            </div>
+            <div className="notice" style={{ padding: '8px 12px', fontSize: 12 }}>
+              Auto Total: <strong>{totalStrips} Strips</strong> = <strong>{totalBase} {stockModal.base_unit}s</strong> · Stock Cost <strong>₹{round2(totalStrips * (Number(purchaseRate) || 0)).toFixed(2)}</strong>
+            </div>
+            <div className="grid-2">
+              <div className="field">
+                <label className="label">Purchase Rate / Strip (₹)</label>
+                <input
+                  name="purchaseRate"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  required
+                  className="input num"
+                  value={purchaseRate}
+                  onChange={e => setPurchaseRate(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Sale Rate (PTS / {stockModal.base_unit} ₹ · = ₹{round2((Number(ptsBase) || 0) * tps)}/Str)</label>
+                <input
+                  name="ptsBase"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  required
+                  className="input num"
+                  value={ptsBase}
+                  onChange={e => setPtsBase(e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+          <div className="modal-foot">
+            <button type="button" className="btn btn-glass" onClick={onClose}>Cancel</button>
+            <button type="submit" className="btn btn-primary">Save Batch Stock</button>
+          </div>
+        </form>
       </div>
     </div>
   );

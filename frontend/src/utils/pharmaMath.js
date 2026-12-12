@@ -1,17 +1,18 @@
 // Base-Unit Tablet Conversion, FEFO, Expiry & GST Helpers (Golden Pharma PRD v2.0)
 
 export function getTodayStr() {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  } catch (_) {
+    const d = new Date(Date.now() + 330 * 60000);
+    return d.toISOString().slice(0, 10);
+  }
 }
 
 export function addDays(dateStr, days) {
   const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(y, m - 1, d + days);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
 }
 
 export const TODAY = getTodayStr();
@@ -19,7 +20,7 @@ export const YESTERDAY = addDays(TODAY, -1);
 
 export function daysUntil(dateStr) {
   if (!dateStr) return 0;
-  const [y1, m1, d1] = TODAY.split('-').map(Number);
+  const [y1, m1, d1] = getTodayStr().split('-').map(Number);
   const [y2, m2, d2] = dateStr.split('-').map(Number);
   return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
 }

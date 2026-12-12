@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { TODAY, addDays, fmtINR } from '../utils/pharmaMath';
+import { getTodayStr, addDays, fmtINR } from '../utils/pharmaMath';
 import { apiRequest } from '../utils/api';
 import { printElementNode } from '../utils/printDoc';
 import PrintHeader from './PrintHeader';
+import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function ReportsPage({ activeShop, onToast }) {
-  const [from, setFrom] = useState(addDays(TODAY, -30));
-  const [to, setTo] = useState(TODAY);
+  const today = getTodayStr();
+  const [from, setFrom] = useState(addDays(today, -30));
+  const [to, setTo] = useState(today);
   const [tab, setTab] = useState('sales'); // 'sales' | 'purchase' | 'gst'
   const [report, setReport] = useState({ salesRows: [], purchaseRows: [], hsnSummary: [] });
   const [loading, setLoading] = useState(false);
@@ -36,6 +38,10 @@ export default function ReportsPage({ activeShop, onToast }) {
   const purTotal = report.purchaseRows.reduce((s, r) => s + r.total, 0);
   const purTaxable = report.purchaseRows.reduce((s, r) => s + r.subtotal, 0);
   const purGst = report.purchaseRows.reduce((s, r) => s + r.total_gst, 0);
+
+  const salesPg = usePagination(report.salesRows || [], 12);
+  const purPg = usePagination(report.purchaseRows || [], 12);
+  const hsnPg = usePagination(report.hsnSummary || [], 12);
 
   return (
     <div className="container stack-md">
@@ -106,10 +112,10 @@ export default function ReportsPage({ activeShop, onToast }) {
                 </tr>
               </thead>
               <tbody>
-                {report.salesRows.length === 0 ? (
+                {salesPg.pageItems.length === 0 ? (
                   <tr><td colSpan={6} className="empty-cell">No sales in selected date range.</td></tr>
                 ) : (
-                  report.salesRows.map(r => (
+                  salesPg.pageItems.map(r => (
                     <tr key={r.id}>
                       <td data-label="Invoice #" className="mono cell-title">
                         {r.id}{' '}
@@ -141,10 +147,10 @@ export default function ReportsPage({ activeShop, onToast }) {
                 </tr>
               </thead>
               <tbody>
-                {report.purchaseRows.length === 0 ? (
+                {purPg.pageItems.length === 0 ? (
                   <tr><td colSpan={6} className="empty-cell">No purchases in selected date range.</td></tr>
                 ) : (
-                  report.purchaseRows.map(r => (
+                  purPg.pageItems.map(r => (
                     <tr key={r.id}>
                       <td data-label="Purchase #" className="mono cell-title">
                         {r.id}
@@ -177,10 +183,10 @@ export default function ReportsPage({ activeShop, onToast }) {
                 </tr>
               </thead>
               <tbody>
-                {report.hsnSummary.length === 0 ? (
+                {hsnPg.pageItems.length === 0 ? (
                   <tr><td colSpan={8} className="empty-cell">No GST tax lines in selected range.</td></tr>
                 ) : (
-                  report.hsnSummary.map((h, i) => (
+                  hsnPg.pageItems.map((h, i) => (
                     <tr key={i}>
                       <td data-label="HSN" className="mono cell-title">{h.hsn}</td>
                       <td data-label="GST %" className="num">{h.gst_rate}%</td>
@@ -197,6 +203,17 @@ export default function ReportsPage({ activeShop, onToast }) {
             </table>
           )}
         </div>
+        <div style={{ padding: '0 14px 12px' }}>
+          {tab === 'sales' && (
+            <PaginationBar page={salesPg.page} totalPages={salesPg.totalPages} totalItems={salesPg.totalItems} pageSize={salesPg.pageSize} onPageChange={salesPg.setPage} />
+          )}
+          {tab === 'purchase' && (
+            <PaginationBar page={purPg.page} totalPages={purPg.totalPages} totalItems={purPg.totalItems} pageSize={purPg.pageSize} onPageChange={purPg.setPage} />
+          )}
+          {tab === 'gst' && (
+            <PaginationBar page={hsnPg.page} totalPages={hsnPg.totalPages} totalItems={hsnPg.totalItems} pageSize={hsnPg.pageSize} onPageChange={hsnPg.setPage} />
+          )}
+        </div>
       </div>
 
       {/* Unified A4 Report Print Sheet */}
@@ -205,7 +222,7 @@ export default function ReportsPage({ activeShop, onToast }) {
           shopId={activeShop.shop_id}
           title={tab === 'sales' ? 'Sales GST Report' : tab === 'purchase' ? 'Purchase GST Report' : 'HSN Tax Summary Report'}
           docNo={`${from} to ${to}`}
-          date={TODAY}
+          date={today}
         />
 
         <div className="inv-summary-strip">

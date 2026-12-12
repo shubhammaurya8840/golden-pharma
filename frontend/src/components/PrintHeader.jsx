@@ -1,12 +1,12 @@
 import React from 'react';
 import { SHOPS } from '../data/seedData';
-import { TODAY } from '../utils/pharmaMath';
+import { getTodayStr } from '../utils/pharmaMath';
 
 export default function PrintHeader({
   shopId,
   title,
   docNo,
-  date = TODAY,
+  date = getTodayStr(),
   extraLines = []
 }) {
   const shop = SHOPS.find(s => s.shop_id === shopId) || SHOPS[0];

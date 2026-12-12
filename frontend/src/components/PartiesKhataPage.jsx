@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { TODAY, daysUntil, fmtINR, formatBaseBreakdown, isDLExpired, round2 } from '../utils/pharmaMath';
+import { getTodayStr, daysUntil, fmtINR, formatBaseBreakdown, isDLExpired, round2 } from '../utils/pharmaMath';
 import { printElementNode } from '../utils/printDoc';
 import { hasPerm } from '../utils/permissions';
 import PrintHeader from './PrintHeader';
+import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function PartiesKhataPage({
   db,
@@ -24,6 +25,7 @@ export default function PartiesKhataPage({
   const [drawerPartyId, setDrawerPartyId] = useState(null);
   const [drawerTab, setDrawerTab] = useState('medicines'); // 'medicines' | 'bills' | 'payments' | 'khata'
   const drawerPrintRef = useRef(null);
+  const today = getTodayStr();
 
   useEffect(() => {
     if (initialFilter) setFilter(initialFilter);
@@ -94,9 +96,32 @@ export default function PartiesKhataPage({
     if (filter === 'overdue' && !pendingReminderInvoices.some(i => i.party_id === p.id)) return false;
     return !q || p.name.toLowerCase().includes(q) || p.mobile.includes(q) || p.gstin.toLowerCase().includes(q);
   });
+  const partiesPg = usePagination(filteredParties, 12);
 
   const drawerParty = db.parties.find(p => p.id === drawerPartyId);
   const drawerStats = drawerParty ? getPartyStats(drawerParty) : null;
+  const drawerPayRows = drawerStats
+    ? drawerStats.ledgerEntries
+        .filter(l => l.mode || l.ref_doc.startsWith('PAY-') || l.ref_doc.includes('/RCPT') || l.ref_doc.includes('/PAY'))
+        .slice()
+        .reverse()
+    : [];
+  const drawerKhataRows = drawerStats && drawerParty
+    ? (() => {
+        let run = Number(drawerParty.openingBalance || 0);
+        return drawerStats.ledgerEntries
+          .map(entry => {
+            run = drawerParty.type === 'Customer'
+              ? round2(run + entry.debit - entry.credit)
+              : round2(run + entry.credit - entry.debit);
+            return { ...entry, runBalance: run };
+          })
+          .slice()
+          .reverse();
+      })()
+    : [];
+  const drawerPayPg = usePagination(drawerPayRows, 10);
+  const drawerKhataPg = usePagination(drawerKhataRows, 10);
 
   function buildMedicineBreakdown(party, stats) {
     const map = new Map();
@@ -167,24 +192,26 @@ export default function PartiesKhataPage({
   function openPartyDrawer(partyId) {
     setDrawerPartyId(partyId);
     setDrawerTab('medicines');
+    drawerPayPg.setPage(1);
+    drawerKhataPg.setPage(1);
   }
 
   return (
     <div className="container stack-md">
       <div className="toolbar">
         <div className="pill-group">
-          <button type="button" className={`pill-btn ${filter === 'all' ? 'active' : ''}`} onClick={() => setFilter('all')}>
+          <button type="button" className={`pill-btn ${filter === 'all' ? 'active' : ''}`} onClick={() => { setFilter('all'); partiesPg.setPage(1); }}>
             All Parties ({db.parties.length})
           </button>
-          <button type="button" className={`pill-btn ${filter === 'Customer' ? 'active' : ''}`} onClick={() => setFilter('Customer')}>
+          <button type="button" className={`pill-btn ${filter === 'Customer' ? 'active' : ''}`} onClick={() => { setFilter('Customer'); partiesPg.setPage(1); }}>
             Customers ({db.parties.filter(p => p.type === 'Customer').length})
           </button>
           {canSeeSuppliers && (
-            <button type="button" className={`pill-btn ${filter === 'Supplier' ? 'active' : ''}`} onClick={() => setFilter('Supplier')}>
+            <button type="button" className={`pill-btn ${filter === 'Supplier' ? 'active' : ''}`} onClick={() => { setFilter('Supplier'); partiesPg.setPage(1); }}>
               Suppliers ({db.parties.filter(p => p.type === 'Supplier').length})
             </button>
           )}
-          <button type="button" className={`pill-btn ${filter === 'overdue' ? 'active' : ''}`} onClick={() => setFilter('overdue')}>
+          <button type="button" className={`pill-btn ${filter === 'overdue' ? 'active' : ''}`} onClick={() => { setFilter('overdue'); partiesPg.setPage(1); }}>
             15-Day Overdue ({overdueInvoices.filter(i => !i.reminder_sent_at).length})
           </button>
         </div>
@@ -196,7 +223,7 @@ export default function PartiesKhataPage({
             style={{ flex: '1 1 180px', maxWidth: 240 }}
             placeholder="Search party, mobile, GSTIN..."
             value={search}
-            onChange={e => setSearch(e.target.value)}
+            onChange={e => { setSearch(e.target.value); partiesPg.setPage(1); }}
           />
           {canManageParties && (
             <button type="button" className="btn btn-primary btn--sm" onClick={onOpenAddParty}>
@@ -223,10 +250,10 @@ export default function PartiesKhataPage({
               </tr>
             </thead>
             <tbody>
-              {filteredParties.length === 0 ? (
+              {partiesPg.pageItems.length === 0 ? (
                 <tr><td colSpan={4} className="empty-cell">No matching parties found.</td></tr>
               ) : (
-                filteredParties.map(p => {
+                partiesPg.pageItems.map(p => {
                   const dlExp = isDLExpired(p.dlExpiry);
                   const st = getPartyStats(p);
                   const partyOverdue = pendingReminderInvoices.find(i => i.party_id === p.id) || overdueInvoices.find(i => i.party_id === p.id);
@@ -279,6 +306,15 @@ export default function PartiesKhataPage({
               )}
             </tbody>
           </table>
+        </div>
+        <div style={{ padding: '0 14px 12px' }}>
+          <PaginationBar
+            page={partiesPg.page}
+            totalPages={partiesPg.totalPages}
+            totalItems={partiesPg.totalItems}
+            pageSize={partiesPg.pageSize}
+            onPageChange={partiesPg.setPage}
+          />
         </div>
       </div>
 
@@ -445,71 +481,69 @@ export default function PartiesKhataPage({
                 </div>
               )}
 
-              {/* TAB 3: Payment History */}
+              {/* TAB 3: Payment History (Newest First + Paginated) */}
               {drawerTab === 'payments' && (
-                <div className="table-well">
-                  <table className="tbl">
-                    <thead>
-                      <tr>
-                        <th>Date</th>
-                        <th>Ref</th>
-                        <th>Mode &amp; Particulars</th>
-                        <th>Note</th>
-                        <th className="num">Amount</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(() => {
-                        const pays = drawerStats.ledgerEntries.filter(l => l.mode || l.ref_doc.startsWith('PAY-') || l.ref_doc.includes('/RCPT') || l.ref_doc.includes('/PAY'));
-                        if (pays.length === 0) {
-                          return <tr><td colSpan={5} className="empty-cell">No payments recorded yet.</td></tr>;
-                        }
-                        return pays.map(p => (
-                          <tr key={p.id}>
-                            <td data-label="Date" className="secondary">{p.date}</td>
-                            <td data-label="Ref" className="mono cell-title">{p.ref_doc}</td>
-                            <td data-label="Particulars">{p.type}</td>
-                            <td data-label="Note" className="secondary">{p.note || '—'}</td>
-                            <td data-label="Amount" className="num cell-title text-ok">
-                              {fmtINR(drawerStats.isCust ? p.credit : p.debit)}
-                            </td>
-                          </tr>
-                        ));
-                      })()}
-                    </tbody>
-                  </table>
+                <div className="stack-xs">
+                  <div className="table-well">
+                    <table className="tbl">
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th>Ref</th>
+                          <th>Mode &amp; Particulars</th>
+                          <th>Note</th>
+                          <th className="num">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {drawerPayPg.pageItems.length === 0 ? (
+                          <tr><td colSpan={5} className="empty-cell">No payments recorded yet.</td></tr>
+                        ) : (
+                          drawerPayPg.pageItems.map(p => (
+                            <tr key={p.id}>
+                              <td data-label="Date" className="secondary">{p.date}</td>
+                              <td data-label="Ref" className="mono cell-title">{p.ref_doc}</td>
+                              <td data-label="Particulars">
+                                {p.type}
+                                {p.mode && <span className="badge badge--accent" style={{ marginLeft: 6 }}>{p.mode}</span>}
+                              </td>
+                              <td data-label="Note" className="secondary">{p.note || '—'}</td>
+                              <td data-label="Amount" className="num cell-title text-ok">
+                                {fmtINR(drawerStats.isCust ? p.credit : p.debit)}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  <PaginationBar
+                    page={drawerPayPg.page}
+                    totalPages={drawerPayPg.totalPages}
+                    totalItems={drawerPayPg.totalItems}
+                    pageSize={drawerPayPg.pageSize}
+                    onPageChange={drawerPayPg.setPage}
+                  />
                 </div>
               )}
 
-              {/* TAB 4: Full Running Khata Statement */}
+              {/* TAB 4: Full Running Khata Statement (Newest Entries Top + Paginated) */}
               {drawerTab === 'khata' && (
-                <div className="table-well">
-                  <table className="tbl">
-                    <thead>
-                      <tr>
-                        <th>Date</th>
-                        <th>Ref</th>
-                        <th>Particulars &amp; Medicines</th>
-                        <th className="num">Debit</th>
-                        <th className="num">Credit</th>
-                        <th className="num">Balance</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <td data-label="Date">—</td>
-                        <td data-label="Ref" className="mono">OPENING</td>
-                        <td data-label="Particulars">Opening Balance</td>
-                        <td data-label="Debit" className="num">—</td>
-                        <td data-label="Credit" className="num">—</td>
-                        <td data-label="Balance" className="num cell-title">{fmtINR(drawerParty.openingBalance)}</td>
-                      </tr>
-                      {(() => {
-                        let run = Number(drawerParty.openingBalance || 0);
-                        return drawerStats.ledgerEntries.map(entry => {
-                          run = drawerParty.type === 'Customer'
-                            ? round2(run + entry.debit - entry.credit)
-                            : round2(run + entry.credit - entry.debit);
+                <div className="stack-xs">
+                  <div className="table-well">
+                    <table className="tbl">
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th>Ref</th>
+                          <th>Particulars &amp; Medicines</th>
+                          <th className="num">Debit</th>
+                          <th className="num">Credit</th>
+                          <th className="num">Balance</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {drawerKhataPg.pageItems.map(entry => {
                           const linkedSale = db.sales_invoices.find(i => i.id === entry.ref_doc);
                           const linkedPurchase = db.purchases.find(p => entry.ref_doc === p.id || entry.ref_doc.startsWith(`${p.id} `));
                           const linkedDoc = linkedSale
@@ -540,13 +574,28 @@ export default function PartiesKhataPage({
                               </td>
                               <td data-label="Debit" className="num">{entry.debit ? fmtINR(entry.debit) : '—'}</td>
                               <td data-label="Credit" className="num">{entry.credit ? fmtINR(entry.credit) : '—'}</td>
-                              <td data-label="Balance" className="num cell-title">{fmtINR(run)}</td>
+                              <td data-label="Balance" className="num cell-title">{fmtINR(entry.runBalance)}</td>
                             </tr>
                           );
-                        });
-                      })()}
-                    </tbody>
-                  </table>
+                        })}
+                        <tr>
+                          <td data-label="Date">—</td>
+                          <td data-label="Ref" className="mono">OPENING</td>
+                          <td data-label="Particulars">Opening Balance</td>
+                          <td data-label="Debit" className="num">—</td>
+                          <td data-label="Credit" className="num">—</td>
+                          <td data-label="Balance" className="num cell-title">{fmtINR(drawerParty.openingBalance)}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <PaginationBar
+                    page={drawerKhataPg.page}
+                    totalPages={drawerKhataPg.totalPages}
+                    totalItems={drawerKhataPg.totalItems}
+                    pageSize={drawerKhataPg.pageSize}
+                    onPageChange={drawerKhataPg.setPage}
+                  />
                 </div>
               )}
             </div>
@@ -556,7 +605,7 @@ export default function PartiesKhataPage({
               <PrintHeader
                 title={`${drawerParty.type} Statement`}
                 docNo={drawerParty.id}
-                date={TODAY}
+                date={today}
                 extraLines={[
                   `View: ${
                     drawerTab === 'medicines'

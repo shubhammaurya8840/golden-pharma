@@ -9,10 +9,10 @@ import {
   writeAuditAndNotify
 } from '../security.js';
 import {
-  TODAY,
   deductBatchBaseTablets,
   getBatchTotalBase,
   getExpiryStatus,
+  getTodayStr,
   round2
 } from '../utils/pharmaMath.js';
 
@@ -66,7 +66,7 @@ export async function deductStockTx(client, { shopId = 'SHOP-1', channel = 'WHOL
       `INSERT INTO stock_ledger
         (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
        VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9,$10,$11)`,
-      [slId, shopId, channel, batch.id, batch.med_name, batch.batch_no, qtyBase, newBalance, refDoc, user.id, TODAY]
+      [slId, shopId, channel, batch.id, batch.med_name, batch.batch_no, qtyBase, newBalance, refDoc, user.id, getTodayStr()]
     );
 
     results.push({
@@ -97,10 +97,11 @@ async function addStockAndOptionalSupplierPurchaseTx(client, {
   const totalAddBase = cartons * Number(med.strips_per_box) * Number(med.tabs_per_strip) + openBase;
   if (totalAddBase <= 0) return null;
 
+  const today = getTodayStr();
   if (!expiryDate) {
     throw Object.assign(new Error('Expiry date is required when adding stock.'), { status: 400 });
   }
-  if (expiryDate < TODAY) {
+  if (expiryDate < today) {
     throw Object.assign(new Error(`Cannot add already-expired stock (${expiryDate}).`), { status: 400 });
   }
 
@@ -130,7 +131,7 @@ async function addStockAndOptionalSupplierPurchaseTx(client, {
     target = upd.rows[0];
     balanceBase = getBatchTotalBase(target, med);
   } else {
-    const batId = `BAT-${Date.now().toString().slice(-5)}-${crypto.randomBytes(1).toString('hex')}`;
+    const batId = `BAT-${Date.now().toString().slice(-5)}-${crypto.randomBytes(2).toString('hex')}`;
     const ins = await client.query(
       `INSERT INTO batches (id, shop_id, medicine_id, batch_no, expiry_date, purchase_rate_per_strip, cost_per_base, pts_per_base, sealed_cartons, open_base_qty, carton_barcode)
        VALUES ($1,'SHOP-1',$2,$3,$4,$5,$6,$7,$8,$9,$10)
@@ -162,19 +163,19 @@ async function addStockAndOptionalSupplierPurchaseTx(client, {
     const totalAmt = round2(taxable + gstAmt);
 
     await client.query(
-      `INSERT INTO purchases (id, shop_id, supplier_id, supplier_name, supplier_inv_no, date, gst_type, subtotal, total_gst, total, paid, pay_mode, created_by)
-       VALUES ($1,'SHOP-1',$2,$3,$4,$5,$6,$7,$8,$9,0,'Bank',$10)`,
-      [purId, sup.id, sup.name, `STK-${purId}`, TODAY, gstType, taxable, gstAmt, totalAmt, user.id]
+      `INSERT INTO purchases (id, shop_id, date, supplier_id, supplier_name, supplier_inv_no, gst_type, subtotal, total_gst, total, paid, created_by)
+       VALUES ($1,'SHOP-1',$2,$3,$4,$5,$6,$7,$8,$9,0,$10)`,
+      [purId, today, sup.id, sup.name, `STK-${purId}`, gstType, taxable, gstAmt, totalAmt, user.id]
     );
     await client.query(
-      `INSERT INTO purchase_items (purchase_id, medicine_id, medicine_name, hsn, batch_no, expiry_date, ordered_strips, received_strips, free_strips, rate_per_strip, gst_rate, taxable, gst_amt, amount)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$7,0,$8,$9,$10,$11,$12)`,
-      [purId, med.id, med.name, med.hsn, finalBatchNo, expiryDate, totalStrips, purStrip, med.gst_rate, taxable, gstAmt, totalAmt]
+      `INSERT INTO purchase_items (purchase_id, medicine_id, medicine_name, batch_no, expiry_date, ordered_strips, received_strips, free_strips, rate_per_strip, gst_rate, taxable, gst_amt, amount)
+       VALUES ($1,$2,$3,$4,$5,$6,$6,0,$7,$8,$9,$10,$11)`,
+      [purId, med.id, med.name, finalBatchNo, expiryDate, totalStrips, purStrip, med.gst_rate, taxable, gstAmt, totalAmt]
     );
     await client.query(
       `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
        VALUES ($1,'SHOP-1','WHOLESALE',$2,$3,$4,'Purchase Credit Bill',0,$5,'',$6,$7)`,
-      [`PL-${Date.now()}`, sup.id, TODAY, purId, totalAmt, `Added via ${med.name} (${finalBatchNo})`, user.id]
+      [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, sup.id, today, purId, totalAmt, `Added via ${med.name} (${finalBatchNo})`, user.id]
     );
     const sumRes = await client.query(
       'SELECT COALESCE(SUM(debit), 0)::numeric AS deb, COALESCE(SUM(credit), 0)::numeric AS cred FROM party_ledger WHERE party_id = $1',
@@ -188,7 +189,7 @@ async function addStockAndOptionalSupplierPurchaseTx(client, {
   await client.query(
     `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
      VALUES ($1,'SHOP-1','WHOLESALE',$2,$3,$4,$5,0,$6,$7,$8,$9)`,
-    [`SL-${Date.now()}`, target.id, med.name, finalBatchNo, totalAddBase, balanceBase, refDoc, user.id, TODAY]
+    [`SL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, target.id, med.name, finalBatchNo, totalAddBase, balanceBase, refDoc, user.id, today]
   );
 
   return { target, totalAddBase, finalBatchNo, refDoc, supplierName };
@@ -607,7 +608,7 @@ inventoryRouter.post(
         await client.query(
           `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
            VALUES ($1,$2,'WHOLESALE',$3,$4,$5,0,$6,0,'EXP-DISPOSE',$7,$8)`,
-          [`SL-${Date.now()}`, b.shop_id, b.id, b.med_name, b.batch_no, removed, req.user.id, TODAY]
+          [`SL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, b.shop_id, b.id, b.med_name, b.batch_no, removed, req.user.id, getTodayStr()]
         );
 
         await writeAuditAndNotify(client, {

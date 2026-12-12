@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   username TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
+  password_enc TEXT NOT NULL DEFAULT '',
   role TEXT NOT NULL CHECK (role IN ('SUPERADMIN', 'ADMIN', 'OPERATOR')),
   panel_scope TEXT NOT NULL DEFAULT 'WHOLESALE' CHECK (panel_scope IN ('WHOLESALE', 'RETAIL', 'ALL')),
   name TEXT NOT NULL,

@@ -4,6 +4,27 @@ import { getTodayStr } from './utils/pharmaMath.js';
 import { hasPerm, resolvePermissions } from './permissions.js';
 
 const SECRET = process.env.JWT_SECRET || 'gp-dev-secret-change-in-production';
+const ENC_KEY = crypto.createHash('sha256').update(SECRET).digest();
+
+export function encryptPassword(plain) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', ENC_KEY, iv);
+  const enc = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
+}
+
+export function decryptPassword(stored) {
+  if (!stored || !stored.includes(':')) return '';
+  try {
+    const [ivHex, tagHex, encHex] = stored.split(':');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', ENC_KEY, Buffer.from(ivHex, 'hex'));
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    return decipher.update(Buffer.from(encHex, 'hex'), undefined, 'utf8') + decipher.final('utf8');
+  } catch (_) {
+    return '';
+  }
+}
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -134,9 +155,22 @@ export function sanitizeBatchForUser(batch, user) {
 }
 
 export function nowStamp() {
-  const d = new Date();
-  const today = getTodayStr();
-  return `${today} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(new Date());
+    const m = Object.fromEntries(parts.map(p => [p.type, p.value]));
+    return `${m.year}-${m.month}-${m.day} ${m.hour}:${m.minute}`;
+  } catch (_) {
+    const d = new Date(Date.now() + 330 * 60000);
+    return `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)}`;
+  }
 }
 
 export async function writeAuditAndNotify(client, {

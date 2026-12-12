@@ -1,6 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  TODAY,
   addDays,
   deductBatchBaseTablets,
   formatBaseBreakdown,
@@ -8,12 +7,14 @@ import {
   getBatchTotalBase,
   getExpiryStatus,
   getFEFOBatch,
+  getTodayStr,
   isDLExpired,
   round2,
   tabsPerCarton,
   toBaseTablets
 } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
+import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function SalesBillPage({
   db,
@@ -43,6 +44,20 @@ export default function SalesBillPage({
   const [receivedNow, setReceivedNow] = useState(0);
   const [payMode, setPayMode] = useState('UPI');
   const searchRef = useRef(null);
+
+  const histQ = histSearch.trim().toLowerCase();
+  const filteredHistory = useMemo(
+    () =>
+      shopInvoices.filter(
+        inv =>
+          !histQ ||
+          inv.id.toLowerCase().includes(histQ) ||
+          inv.party_name.toLowerCase().includes(histQ) ||
+          inv.items.some(it => it.medicine_name.toLowerCase().includes(histQ) || it.batch_no.toLowerCase().includes(histQ))
+      ),
+    [shopInvoices, histQ]
+  );
+  const histPg = usePagination(filteredHistory, 10);
 
   const selectedCustomer = customers.find(c => c.id === partyId) || customers[0];
   const dlExpired = selectedCustomer ? isDLExpired(selectedCustomer.dlExpiry) : true;
@@ -104,7 +119,7 @@ export default function SalesBillPage({
     return { mapped, subtotal, totalGst, grandTotal, hasError, receivedInvalid, balanceToKhata };
   }, [items, db.medicines, db.batches, receivedNow]);
 
-  function addMedicine(medId, preferredBatchId = null, addCartons = 0, addStrips = 10) {
+  function addMedicine(medId, preferredBatchId = null, addCartons = 0, addStrips = 1) {
     const med = db.medicines.find(m => m.id === medId);
     if (!med) return;
 
@@ -213,10 +228,11 @@ export default function SalesBillPage({
         batchNo: l.batch.batch_no
       }));
 
+      const today = getTodayStr();
       const invPayload = {
         shop_id: activeShop.shop_id,
-        date: TODAY,
-        due_date: addDays(TODAY, 15),
+        date: today,
+        due_date: addDays(today, 15),
         party_id: selectedCustomer.id,
         party_name: selectedCustomer.name,
         gst_type: isIGST ? 'IGST' : 'CGST+SGST',
@@ -280,7 +296,7 @@ export default function SalesBillPage({
               style={{ maxWidth: 260 }}
               placeholder="Search bill #, customer, medicine..."
               value={histSearch}
-              onChange={e => setHistSearch(e.target.value)}
+              onChange={e => { setHistSearch(e.target.value); histPg.setPage(1); }}
             />
           </div>
           <div className="table-wrap">
@@ -296,18 +312,10 @@ export default function SalesBillPage({
                 </tr>
               </thead>
               <tbody>
-                {(() => {
-                  const q = histSearch.trim().toLowerCase();
-                  const filtered = shopInvoices.filter(inv =>
-                    !q ||
-                    inv.id.toLowerCase().includes(q) ||
-                    inv.party_name.toLowerCase().includes(q) ||
-                    inv.items.some(it => it.medicine_name.toLowerCase().includes(q) || it.batch_no.toLowerCase().includes(q))
-                  );
-                  if (filtered.length === 0) {
-                    return <tr><td colSpan={6} className="empty-cell">No matching sales invoices found.</td></tr>;
-                  }
-                  return filtered.map(inv => {
+                {histPg.pageItems.length === 0 ? (
+                  <tr><td colSpan={6} className="empty-cell">No matching sales invoices found.</td></tr>
+                ) : (
+                  histPg.pageItems.map(inv => {
                     const due = round2(inv.total - (inv.paid || 0));
                     return (
                       <tr key={inv.id}>
@@ -334,10 +342,19 @@ export default function SalesBillPage({
                         </td>
                       </tr>
                     );
-                  });
-                })()}
+                  })
+                )}
               </tbody>
             </table>
+          </div>
+          <div style={{ padding: '0 14px 12px' }}>
+            <PaginationBar
+              page={histPg.page}
+              totalPages={histPg.totalPages}
+              totalItems={histPg.totalItems}
+              pageSize={histPg.pageSize}
+              onPageChange={histPg.setPage}
+            />
           </div>
         </div>
       ) : (

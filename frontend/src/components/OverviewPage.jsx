@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { TODAY, daysUntil, fmtINR, getBatchTotalBase, getExpiryStatus, isDLExpired, round2 } from '../utils/pharmaMath';
+import { getTodayStr, daysUntil, fmtINR, getBatchTotalBase, getExpiryStatus, isDLExpired, round2 } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
 
 export default function OverviewPage({
@@ -11,13 +11,13 @@ export default function OverviewPage({
   onNavigate,
   onOpenDoc,
   onOpenPayment,
-  onMarkNotifRead,
-  onAckAudit
+  onMarkNotifRead
 }) {
   const isSuper = user.role === 'SUPERADMIN';
   const isAdmin = isSuper || hasPerm(user, 'view_purchase_cost');
   const canApprove = !isSuper && hasPerm(user, 'approve_requests');
   const canSendReminder = !isSuper && (hasPerm(user, 'create_sales') || hasPerm(user, 'manage_parties'));
+  const today = getTodayStr();
   const [histMode, setHistMode] = useState('sales'); // 'sales' | 'purchases'
   const shopBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id);
   const shopInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id && i.status !== 'REVERSED');
@@ -51,7 +51,7 @@ export default function OverviewPage({
     return validBase < med.min_base_qty;
   });
 
-  const todaySales = shopInvoices.filter(i => i.date === TODAY);
+  const todaySales = shopInvoices.filter(i => i.date === today);
   const todaySalesVal = todaySales.reduce((s, i) => s + i.total, 0);
 
   const totalReceivable = db.parties
@@ -69,7 +69,6 @@ export default function OverviewPage({
 
   const pendingQuarantine = db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id && q.status === 'QUARANTINE');
   const pendingCancels = db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING');
-  const auditLosses = db.blind_audits.filter(a => a.shop_id === activeShop.shop_id && a.total_loss_value > 0 && !a.alert_ack);
   const mismatchClosings = db.day_closings.filter(c => c.shop_id === activeShop.shop_id && c.status === 'MISMATCHED');
   const pendingEods = db.day_closings.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING');
   const unreadReminderNotifs = (db.notifications || []).filter(
@@ -77,7 +76,7 @@ export default function OverviewPage({
   );
 
   const redFlags = [];
-  if (isDayEndLocked) {
+  if (isDayEndLocked && !isSuper) {
     redFlags.push({ label: 'Day-End Lock Active', detail: pendingLockReason, action: () => onNavigate('closings', { subTab: 'closing' }), btn: 'Resolve Closing' });
   }
   if (mismatchClosings.length > 0 && canApprove) {
@@ -85,15 +84,6 @@ export default function OverviewPage({
   }
   if (pendingEods.length > 0 && canApprove) {
     redFlags.push({ label: 'Day-End Approval Pending', detail: `${pendingEods.length} day closing tally awaiting your approval.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Review EOD' });
-  }
-  if (auditLosses.length > 0) {
-    const lossSum = auditLosses.reduce((s, a) => s + a.total_loss_value, 0);
-    redFlags.push({
-      label: 'Blind Audit Shortage',
-      detail: `Shortage loss detected: ${fmtINR(lossSum)}`,
-      action: () => (canApprove && onAckAudit ? onAckAudit(auditLosses[0].id) : onNavigate('returns')),
-      btn: canApprove ? 'Mark Reviewed' : 'View Audit'
-    });
   }
   if (pendingCancels.length > 0 && canApprove) {
     redFlags.push({ label: 'Cancel / Reversal Queue', detail: `${pendingCancels.length} pending request(s) awaiting Admin approval.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Approval Queue' });
@@ -130,7 +120,7 @@ export default function OverviewPage({
         <div className="kpi-card">
           <div className="kpi-label">Today's Sales</div>
           <div className="kpi-val text-accent">{fmtINR(todaySalesVal)}</div>
-          <div className="kpi-sub">{todaySales.length} bill{todaySales.length === 1 ? '' : 's'} today ({TODAY})</div>
+          <div className="kpi-sub">{todaySales.length} bill{todaySales.length === 1 ? '' : 's'} today ({today})</div>
         </div>
 
         <div className="kpi-card">

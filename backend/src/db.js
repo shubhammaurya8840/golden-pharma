@@ -62,6 +62,7 @@ export async function ensureSchema() {
       const schemaSql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
       await pool.query(schemaSql);
       await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS permissions JSONB NOT NULL DEFAULT '{}'::jsonb");
+      await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS password_enc TEXT NOT NULL DEFAULT ''");
       await pool.query("ALTER TABLE blind_audits ADD COLUMN IF NOT EXISTS alert_ack BOOLEAN NOT NULL DEFAULT FALSE");
       await pool.query('ALTER TABLE day_closings DROP CONSTRAINT IF EXISTS day_closings_status_check');
       await pool.query("ALTER TABLE day_closings ADD CONSTRAINT day_closings_status_check CHECK (status IN ('PENDING', 'MISMATCHED', 'RECONCILED', 'REJECTED'))");

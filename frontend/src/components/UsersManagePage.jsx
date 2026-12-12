@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { apiRequest } from '../utils/api';
 import { PERMISSION_CATALOG, defaultPermissionsForRole, resolvePermissions } from '../utils/permissions';
+import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function UsersManagePage({ db, user, onRefresh, onToast }) {
   const isSuper = user.role === 'SUPERADMIN';
@@ -8,22 +9,37 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmAddPassword, setConfirmAddPassword] = useState('');
   const [role, setRole] = useState('OPERATOR');
   const [panelScope, setPanelScope] = useState('WHOLESALE');
   const [busy, setBusy] = useState(false);
 
-  // Edit User Profile + Granular Permissions Modal
+  // Track which user IDs have visible password toggled in the list
+  const [revealedIds, setRevealedIds] = useState({});
+
+  // Edit User Profile + Change Password + Granular Permissions Modal
   const [editUser, setEditUser] = useState(null);
+  const [showCurrentPwModal, setShowCurrentPwModal] = useState(false);
+  const [changePwOpen, setChangePwOpen] = useState(false);
+
+  function toggleRevealRow(e, userId) {
+    e.stopPropagation();
+    setRevealedIds(prev => ({ ...prev, [userId]: !prev[userId] }));
+  }
 
   function openEditModal(u) {
-    if (!isSuper && u.role !== 'OPERATOR') return;
+    if (!isSuper) return;
+    setShowCurrentPwModal(false);
+    setChangePwOpen(false);
     setEditUser({
       id: u.id,
       role: u.role,
       name: u.name,
       title: u.title || '',
       username: u.username,
-      password: '',
+      currentVisiblePassword: u.visible_password || '',
+      newPassword: '',
+      confirmPassword: '',
       panel_scope: u.panel_scope || 'WHOLESALE',
       is_active: Boolean(u.is_active),
       permissions: resolvePermissions(u)
@@ -46,6 +62,10 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
 
   async function handleCreateUser(e) {
     e.preventDefault();
+    if (!isSuper) return;
+    if (password !== confirmAddPassword) {
+      return onToast('Password and Confirm Password do not match.', 'err');
+    }
     setBusy(true);
     try {
       await apiRequest('/users', {
@@ -56,7 +76,7 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
           password,
           role,
           panel_scope: panelScope,
-          permissions: isSuper ? defaultPermissionsForRole(role) : undefined
+          permissions: defaultPermissionsForRole(role)
         })
       });
       onToast(`Account ${username} created.`, 'ok');
@@ -64,6 +84,7 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
       setName('');
       setUsername('');
       setPassword('');
+      setConfirmAddPassword('');
       await onRefresh();
     } catch (err) {
       onToast(err.message, 'err');
@@ -74,27 +95,43 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
 
   async function handleSaveEdit(e) {
     e.preventDefault();
-    if (!editUser) return;
+    if (!editUser || !isSuper) return;
+
+    const newPw = editUser.newPassword.trim();
+    const confPw = editUser.confirmPassword.trim();
+    if (changePwOpen && (newPw || confPw)) {
+      if (newPw.length < 5) {
+        return onToast('New password must be at least 5 characters.', 'err');
+      }
+      if (newPw !== confPw) {
+        return onToast('New Password and Confirm Password must match.', 'err');
+      }
+    }
+
     setBusy(true);
     try {
       const payload = {
         name: editUser.name.trim(),
+        title: editUser.title.trim(),
+        username: editUser.username.trim().toLowerCase(),
+        panel_scope: editUser.panel_scope,
         is_active: editUser.is_active
       };
-      if (editUser.password.trim()) payload.password = editUser.password.trim();
-      if (isSuper) {
-        payload.title = editUser.title.trim();
-        payload.username = editUser.username.trim().toLowerCase();
-        payload.panel_scope = editUser.panel_scope;
-        if (editUser.role !== 'SUPERADMIN') {
-          payload.permissions = editUser.permissions;
-        }
+      if (changePwOpen && newPw) payload.password = newPw;
+      if (editUser.role !== 'SUPERADMIN') {
+        payload.permissions = editUser.permissions;
       }
+
       await apiRequest(`/users/${editUser.id}`, {
         method: 'PUT',
         body: JSON.stringify(payload)
       });
-      onToast(`Updated ${editUser.name} successfully.`, 'ok');
+      onToast(
+        changePwOpen && newPw
+          ? `Updated ${editUser.name} & password changed successfully.`
+          : `Saved changes for ${editUser.name}.`,
+        'ok'
+      );
       setEditUser(null);
       await onRefresh();
     } catch (err) {
@@ -111,7 +148,7 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
         method: 'PUT',
         body: JSON.stringify({ is_active: !u.is_active })
       });
-      onToast(`${u.username} ${u.is_active ? 'disabled' : 'enabled'}.`, 'info');
+      onToast(`${u.name} ${u.is_active ? 'disabled' : 'enabled'}.`, 'info');
       await onRefresh();
     } catch (err) {
       onToast(err.message, 'err');
@@ -119,20 +156,29 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
   }
 
   const users = db.users || [];
+  const pg = usePagination(users, 10);
+
+  if (!isSuper) {
+    return (
+      <div className="container">
+        <div className="glass-panel panel-pad empty-cell">
+          Only Super Admin can manage user accounts and permissions.
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="container stack-md">
       <div className="toolbar">
         <div>
-          <h2 className="panel-title">{isSuper ? 'Users & Access Permissions' : 'Staff Accounts'}</h2>
+          <h2 className="panel-title">Users, Passwords &amp; Access Permissions</h2>
           <div className="cell-sub">
-            {isSuper
-              ? 'Click any Admin or Staff member to edit profile details or toggle individual permissions.'
-              : 'Create and manage Operator / Sales Manager accounts.'}
+            View or reset passwords and toggle individual permissions for any account.
           </div>
         </div>
         <button type="button" className="btn btn-primary btn--sm" onClick={() => setShowAdd(true)}>
-          + Add {isSuper ? 'User' : 'Operator'}
+          + Add User
         </button>
       </div>
 
@@ -143,48 +189,59 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
               <tr>
                 <th>Name</th>
                 <th>Username</th>
+                <th>Password</th>
                 <th>Role</th>
                 <th>Panel</th>
-                {isSuper && <th>Permissions</th>}
+                <th>Permissions</th>
                 <th>Status</th>
                 <th className="num">Action</th>
               </tr>
             </thead>
             <tbody>
-              {users.length === 0 ? (
-                <tr><td colSpan={isSuper ? 7 : 6} className="empty-cell">No accounts found.</td></tr>
+              {pg.pageItems.length === 0 ? (
+                <tr><td colSpan={8} className="empty-cell">No accounts found.</td></tr>
               ) : (
-                users.map(u => {
-                  const perms = isSuper ? resolvePermissions(u) : {};
-                  const activePermCount = isSuper
-                    ? PERMISSION_CATALOG.filter(p => perms[p.key]).length
-                    : 0;
-                  const canEditRow = isSuper || u.role === 'OPERATOR';
+                pg.pageItems.map(u => {
+                  const perms = resolvePermissions(u);
+                  const activePermCount = PERMISSION_CATALOG.filter(p => perms[p.key]).length;
+                  const revealed = Boolean(revealedIds[u.id]);
 
                   return (
                     <tr
                       key={u.id}
-                      onClick={() => canEditRow && openEditModal(u)}
-                      style={{ cursor: canEditRow ? 'pointer' : 'default' }}
+                      onClick={() => openEditModal(u)}
+                      style={{ cursor: 'pointer' }}
                     >
                       <td data-label="Name">
                         <div className="cell-title">{u.name}</div>
                         <div className="cell-sub">{u.title}</div>
                       </td>
                       <td data-label="Username" className="mono">{u.username}</td>
+                      <td data-label="Password">
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <span className="mono" style={{ fontSize: 12 }}>
+                            {revealed ? (u.visible_password || 'Reset to view') : '••••••••'}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-glass btn--xs"
+                            onClick={e => toggleRevealRow(e, u.id)}
+                          >
+                            {revealed ? 'Hide' : 'Show'}
+                          </button>
+                        </div>
+                      </td>
                       <td data-label="Role">
                         <span className={`badge ${u.role === 'SUPERADMIN' ? 'badge--danger' : u.role === 'ADMIN' ? 'badge--accent' : 'badge--neutral'}`}>
                           {u.role}
                         </span>
                       </td>
                       <td data-label="Panel" className="mono">{u.panel_scope}</td>
-                      {isSuper && (
-                        <td data-label="Permissions">
-                          <span className="badge badge--neutral">
-                            {u.role === 'SUPERADMIN' ? 'Logs & Users' : `${activePermCount} / ${PERMISSION_CATALOG.length} Enabled`}
-                          </span>
-                        </td>
-                      )}
+                      <td data-label="Permissions">
+                        <span className="badge badge--neutral">
+                          {u.role === 'SUPERADMIN' ? 'Logs & Users' : `${activePermCount} / ${PERMISSION_CATALOG.length} Enabled`}
+                        </span>
+                      </td>
                       <td data-label="Status">
                         <span className={`badge ${u.is_active ? 'badge--ok' : 'badge--danger'}`}>
                           {u.is_active ? 'Active' : 'Disabled'}
@@ -192,18 +249,16 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
                       </td>
                       <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: 6 }}>
-                          {canEditRow && (
-                            <button
-                              type="button"
-                              className="btn btn-tint btn--xs"
-                              onClick={e => {
-                                e.stopPropagation();
-                                openEditModal(u);
-                              }}
-                            >
-                              {isSuper ? 'Permissions' : 'Edit'}
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            className="btn btn-tint btn--xs"
+                            onClick={e => {
+                              e.stopPropagation();
+                              openEditModal(u);
+                            }}
+                          >
+                            Edit / Permissions
+                          </button>
                           {u.id !== user.id && u.role !== 'SUPERADMIN' && (
                             <button type="button" className="btn btn-glass btn--xs" onClick={e => toggleActive(e, u)}>
                               {u.is_active ? 'Disable' : 'Enable'}
@@ -218,29 +273,44 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
             </tbody>
           </table>
         </div>
+        <div style={{ padding: '0 14px 12px' }}>
+          <PaginationBar
+            page={pg.page}
+            totalPages={pg.totalPages}
+            totalItems={pg.totalItems}
+            pageSize={pg.pageSize}
+            onPageChange={pg.setPage}
+          />
+        </div>
       </div>
 
       {showAdd && (
         <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setShowAdd(false); }}>
-          <div className="modal" style={{ maxWidth: 460 }}>
+          <div className="modal" style={{ maxWidth: 480 }}>
             <div className="modal-head">
               <h3 className="panel-title">Create Staff Account</h3>
               <button type="button" className="btn btn-glass btn--xs" onClick={() => setShowAdd(false)}>Close</button>
             </div>
             <form onSubmit={handleCreateUser}>
               <div className="modal-body stack-sm">
-                <div className="field">
-                  <label className="label">Full Name</label>
-                  <input className="input" required value={name} onChange={e => setName(e.target.value)} />
-                </div>
                 <div className="grid-2">
+                  <div className="field">
+                    <label className="label">Full Name</label>
+                    <input className="input" required value={name} onChange={e => setName(e.target.value)} />
+                  </div>
                   <div className="field">
                     <label className="label">Username</label>
                     <input className="input mono" required value={username} onChange={e => setUsername(e.target.value)} />
                   </div>
+                </div>
+                <div className="grid-2">
                   <div className="field">
                     <label className="label">Password</label>
                     <input type="password" className="input" required minLength={5} value={password} onChange={e => setPassword(e.target.value)} />
+                  </div>
+                  <div className="field">
+                    <label className="label">Confirm Password</label>
+                    <input type="password" className="input" required minLength={5} value={confirmAddPassword} onChange={e => setConfirmAddPassword(e.target.value)} />
                   </div>
                 </div>
                 <div className="grid-2">
@@ -248,14 +318,14 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
                     <label className="label">Role</label>
                     <select className="select" value={role} onChange={e => setRole(e.target.value)}>
                       <option value="OPERATOR">Operator (Sales Manager)</option>
-                      {isSuper && <option value="ADMIN">Admin</option>}
+                      <option value="ADMIN">Admin</option>
                     </select>
                   </div>
                   <div className="field">
                     <label className="label">Panel Scope</label>
                     <select className="select" value={panelScope} onChange={e => setPanelScope(e.target.value)}>
                       <option value="WHOLESALE">Wholesale Panel</option>
-                      {isSuper && <option value="RETAIL">Retail Shop Panel</option>}
+                      <option value="RETAIL">Retail Shop Panel</option>
                     </select>
                   </div>
                 </div>
@@ -271,17 +341,17 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
 
       {editUser && (
         <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setEditUser(null); }}>
-          <div className="modal" style={{ maxWidth: isSuper ? 680 : 460 }}>
+          <div className="modal" style={{ maxWidth: 680 }}>
             <div className="modal-head">
               <div>
                 <h3 className="panel-title">Edit {editUser.name} ({editUser.role})</h3>
-                <div className="cell-sub">Update account info{isSuper && editUser.role !== 'SUPERADMIN' ? ' and toggle module access' : ''}</div>
+                <div className="cell-sub">Update profile, change password, or save module permissions</div>
               </div>
               <button type="button" className="btn btn-glass btn--xs" onClick={() => setEditUser(null)}>Close</button>
             </div>
             <form onSubmit={handleSaveEdit}>
               <div className="modal-body stack-md">
-                <div className="grid-2">
+                <div className="grid-3">
                   <div className="field">
                     <label className="label">Full Name</label>
                     <input
@@ -291,45 +361,84 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
                       onChange={e => setEditUser(prev => ({ ...prev, name: e.target.value }))}
                     />
                   </div>
-                  {isSuper && (
-                    <div className="field">
-                      <label className="label">Display Title</label>
-                      <input
-                        className="input"
-                        required
-                        value={editUser.title}
-                        onChange={e => setEditUser(prev => ({ ...prev, title: e.target.value }))}
-                      />
-                    </div>
-                  )}
-                </div>
-
-                <div className="grid-2">
-                  {isSuper && (
-                    <div className="field">
-                      <label className="label">Username</label>
-                      <input
-                        className="input mono"
-                        required
-                        value={editUser.username}
-                        onChange={e => setEditUser(prev => ({ ...prev, username: e.target.value }))}
-                      />
-                    </div>
-                  )}
                   <div className="field">
-                    <label className="label">New Password (leave blank to keep)</label>
+                    <label className="label">Display Title</label>
                     <input
-                      type="password"
                       className="input"
-                      minLength={5}
-                      placeholder="••••••"
-                      value={editUser.password}
-                      onChange={e => setEditUser(prev => ({ ...prev, password: e.target.value }))}
+                      required
+                      value={editUser.title}
+                      onChange={e => setEditUser(prev => ({ ...prev, title: e.target.value }))}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="label">Username</label>
+                    <input
+                      className="input mono"
+                      required
+                      value={editUser.username}
+                      onChange={e => setEditUser(prev => ({ ...prev, username: e.target.value }))}
                     />
                   </div>
                 </div>
 
-                {isSuper && editUser.role !== 'SUPERADMIN' && (
+                {/* Current Password Viewer + Change Password Box */}
+                <div className="glass-well stack-sm" style={{ padding: '10px 14px' }}>
+                  <div className="toolbar" style={{ marginBottom: 0 }}>
+                    <div>
+                      <div className="label" style={{ marginBottom: 2 }}>Current Password</div>
+                      <div className="mono" style={{ fontSize: 13 }}>
+                        {showCurrentPwModal
+                          ? (editUser.currentVisiblePassword || 'Not recorded (click Change Password)')
+                          : '••••••••'}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-glass btn--xs"
+                        onClick={() => setShowCurrentPwModal(prev => !prev)}
+                      >
+                        {showCurrentPwModal ? 'Hide Password' : 'Show Password'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-tint btn--xs"
+                        onClick={() => setChangePwOpen(prev => !prev)}
+                      >
+                        {changePwOpen ? 'Cancel Password Change' : 'Change Password'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {changePwOpen && (
+                    <div className="grid-2" style={{ paddingTop: 6 }}>
+                      <div className="field" style={{ marginBottom: 0 }}>
+                        <label className="label">New Password (min 5 chars)</label>
+                        <input
+                          type="password"
+                          className="input"
+                          minLength={5}
+                          placeholder="Enter new password"
+                          value={editUser.newPassword}
+                          onChange={e => setEditUser(prev => ({ ...prev, newPassword: e.target.value }))}
+                        />
+                      </div>
+                      <div className="field" style={{ marginBottom: 0 }}>
+                        <label className="label">Confirm Password</label>
+                        <input
+                          type="password"
+                          className="input"
+                          minLength={5}
+                          placeholder="Re-enter new password"
+                          value={editUser.confirmPassword}
+                          onChange={e => setEditUser(prev => ({ ...prev, confirmPassword: e.target.value }))}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {editUser.role !== 'SUPERADMIN' ? (
                   <>
                     <div className="grid-2" style={{ alignItems: 'center' }}>
                       <div className="field" style={{ marginBottom: 0 }}>
@@ -359,7 +468,7 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
 
                     <div className="stack-xs">
                       <div className="toolbar">
-                        <strong style={{ fontSize: 13 }}>Access Permissions (Untick to remove access)</strong>
+                        <strong style={{ fontSize: 13 }}>Access Permissions (Untick &amp; click Save Changes)</strong>
                         <div style={{ display: 'flex', gap: 6 }}>
                           <button type="button" className="btn btn-tint btn--xs" onClick={() => setAllPerms(true)}>
                             Tick All
@@ -387,17 +496,17 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
                       </div>
                     </div>
                   </>
-                )}
-
-                {isSuper && editUser.role === 'SUPERADMIN' && (
+                ) : (
                   <div className="notice notice--info">
-                    Super Admin profile updates name, title, username &amp; password. Operational billing, inventory edits &amp; approvals remain reserved for Admin/Staff.
+                    Super Admin updates profile name, title, username &amp; password here.
                   </div>
                 )}
               </div>
               <div className="modal-foot">
                 <button type="button" className="btn btn-glass" onClick={() => setEditUser(null)}>Cancel</button>
-                <button type="submit" className="btn btn-primary" disabled={busy}>Save Changes</button>
+                <button type="submit" className="btn btn-primary" disabled={busy}>
+                  {busy ? 'Saving...' : 'Save Changes'}
+                </button>
               </div>
             </form>
           </div>

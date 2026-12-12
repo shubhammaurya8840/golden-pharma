@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { TODAY, addDays, daysUntil, fmtINR, round2 } from '../utils/pharmaMath';
+import { getTodayStr, addDays, daysUntil, fmtINR, round2 } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
+import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function PurchasePage({
   db,
@@ -28,18 +29,30 @@ export default function PurchasePage({
   const suppliers = db.parties.filter(p => p.type === 'Supplier');
   const pendingPOs = db.pending_pos.filter(po => po.shop_id === activeShop.shop_id && po.status === 'PENDING');
   const shopPurchases = db.purchases.filter(p => p.shop_id === activeShop.shop_id);
+  const today = getTodayStr();
 
   const [subTab, setSubTab] = useState('entry'); // 'entry' | 'pending' | 'history'
   const [histSearch, setHistSearch] = useState('');
   const [supplierId, setSupplierId] = useState(suppliers[0]?.id || '');
-  const [supInvNo, setSupInvNo] = useState(`GP-IN-${TODAY.slice(2, 7).replace('-', '')}-01`);
-  const [invDate, setInvDate] = useState(TODAY);
+  const [supInvNo, setSupInvNo] = useState(`GP-IN-${today.slice(2, 7).replace('-', '')}-01`);
+  const [invDate, setInvDate] = useState(today);
   const [paidNow, setPaidNow] = useState(0);
   const [payMode, setPayMode] = useState('Bank');
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [csvText, setCsvText] = useState(
-    'Dolo 650mg Tablet,DL-2612,' + addDays(TODAY, 420) + ',100,80,8,20.50,12\nAzithral 500mg Tablet,AZ-2612,' + addDays(TODAY, 400) + ',50,50,5,82.00,12'
+    'Dolo 650mg Tablet,DL-2612,' + addDays(today, 420) + ',100,80,8,20.50,12\nAzithral 500mg Tablet,AZ-2612,' + addDays(today, 400) + ',50,50,5,82.00,12'
   );
+
+  const histQ = histSearch.trim().toLowerCase();
+  const filteredPurchases = shopPurchases.filter(p =>
+    !histQ ||
+    p.id.toLowerCase().includes(histQ) ||
+    p.supplier_inv_no.toLowerCase().includes(histQ) ||
+    p.supplier_name.toLowerCase().includes(histQ) ||
+    p.items.some(it => it.medicine_name.toLowerCase().includes(histQ) || it.batch_no.toLowerCase().includes(histQ))
+  );
+  const purPg = usePagination(filteredPurchases, 10);
+  const poPg = usePagination(pendingPOs, 10);
 
   const [rows, setRows] = useState([]);
 
@@ -80,7 +93,7 @@ export default function PurchasePage({
       {
         medicine_id: m.id,
         batch_no: '',
-        expiry_date: addDays(TODAY, 365),
+        expiry_date: addDays(today, 365),
         ordered_strips: 50,
         received_strips: 50,
         free_strips: 0,
@@ -109,7 +122,7 @@ export default function PurchasePage({
     if (m) {
       return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
     }
-    return addDays(TODAY, 365);
+    return addDays(today, 365);
   }
 
   function parseCsvLine(line) {
@@ -208,8 +221,8 @@ export default function PurchasePage({
 
   function downloadCsvTemplate() {
     const sample = 'MedicineName,BatchNo,ExpiryDate,OrderedStrips,ReceivedStrips,FreeStrips,RatePerStrip,GST%\n' +
-      `Dolo 650mg Tablet,DL-2612,${addDays(TODAY, 420)},100,80,8,20.50,12\n` +
-      `Pan-D Capsule,PD-2612,${addDays(TODAY, 390)},40,40,4,126.00,12\n`;
+      `Dolo 650mg Tablet,DL-2612,${addDays(today, 420)},100,80,8,20.50,12\n` +
+      `Pan-D Capsule,PD-2612,${addDays(today, 390)},40,40,4,126.00,12\n`;
     const blob = new Blob([sample], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -293,7 +306,7 @@ export default function PurchasePage({
               style={{ maxWidth: 260 }}
               placeholder="Search bill #, supplier, medicine..."
               value={histSearch}
-              onChange={e => setHistSearch(e.target.value)}
+              onChange={e => { setHistSearch(e.target.value); purPg.setPage(1); }}
             />
           </div>
           <div className="table-wrap">
@@ -309,19 +322,10 @@ export default function PurchasePage({
                 </tr>
               </thead>
               <tbody>
-                {(() => {
-                  const q = histSearch.trim().toLowerCase();
-                  const filtered = shopPurchases.filter(p =>
-                    !q ||
-                    p.id.toLowerCase().includes(q) ||
-                    p.supplier_inv_no.toLowerCase().includes(q) ||
-                    p.supplier_name.toLowerCase().includes(q) ||
-                    p.items.some(it => it.medicine_name.toLowerCase().includes(q) || it.batch_no.toLowerCase().includes(q))
-                  );
-                  if (filtered.length === 0) {
-                    return <tr><td colSpan={6} className="empty-cell">No matching purchase bills found.</td></tr>;
-                  }
-                  return filtered.map(p => (
+                {purPg.pageItems.length === 0 ? (
+                  <tr><td colSpan={6} className="empty-cell">No matching purchase bills found.</td></tr>
+                ) : (
+                  purPg.pageItems.map(p => (
                     <tr key={p.id}>
                       <td data-label="Purchase #">
                         <div className="mono cell-title">{p.id}</div>
@@ -347,10 +351,19 @@ export default function PurchasePage({
                         </button>
                       </td>
                     </tr>
-                  ));
-                })()}
+                  ))
+                )}
               </tbody>
             </table>
+          </div>
+          <div style={{ padding: '0 14px 12px' }}>
+            <PaginationBar
+              page={purPg.page}
+              totalPages={purPg.totalPages}
+              totalItems={purPg.totalItems}
+              pageSize={purPg.pageSize}
+              onPageChange={purPg.setPage}
+            />
           </div>
         </div>
       ) : subTab === 'pending' ? (
@@ -372,10 +385,10 @@ export default function PurchasePage({
                 </tr>
               </thead>
               <tbody>
-                {pendingPOs.length === 0 ? (
+                {poPg.pageItems.length === 0 ? (
                   <tr><td colSpan={7} className="empty-cell">No pending short-supplied purchase orders.</td></tr>
                 ) : (
-                  pendingPOs.map(po => (
+                  poPg.pageItems.map(po => (
                     <tr key={po.id}>
                       <td data-label="PO #" className="mono cell-title">{po.id}<div className="cell-sub">{po.purchase_id}</div></td>
                       <td data-label="Supplier" className="cell-title">{po.supplier_name}</td>
@@ -400,6 +413,15 @@ export default function PurchasePage({
                 )}
               </tbody>
             </table>
+          </div>
+          <div style={{ padding: '0 14px 12px' }}>
+            <PaginationBar
+              page={poPg.page}
+              totalPages={poPg.totalPages}
+              totalItems={poPg.totalItems}
+              pageSize={poPg.pageSize}
+              onPageChange={poPg.setPage}
+            />
           </div>
         </div>
       ) : (

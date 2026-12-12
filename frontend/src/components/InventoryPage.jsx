@@ -1,15 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  TODAY,
+  getTodayStr,
   fmtINR,
   formatBaseBreakdown,
   getBatchTotalBase,
   getExpiryStatus,
+  round2,
   tabsPerCarton
 } from '../utils/pharmaMath';
 import { printElementNode } from '../utils/printDoc';
 import { hasPerm } from '../utils/permissions';
 import PrintHeader from './PrintHeader';
+import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function InventoryPage({
   db,
@@ -40,6 +42,7 @@ export default function InventoryPage({
   const shopBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id);
   const shopQuarantine = db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id);
   const shopLedger = db.stock_ledger.filter(s => s.shop_id === activeShop.shop_id);
+  const today = getTodayStr();
 
   const rows = shopBatches
     .map(b => {
@@ -69,6 +72,11 @@ export default function InventoryPage({
     if (filter === 'expired') return r.st.code === 'EXPIRED';
     return true;
   });
+
+  const batchesPg = usePagination(filteredBatches, 12);
+  const masterPg = usePagination(db.medicines, 12);
+  const qrnPg = usePagination(shopQuarantine, 10);
+  const ledgerPg = usePagination(shopLedger, 12);
 
   return (
     <div className="container stack-md">
@@ -110,7 +118,7 @@ export default function InventoryPage({
                 ['near', `Near Expiry 60d (${rows.filter(r => r.st.code === 'NEAR').length})`],
                 ['expired', `Expired (${rows.filter(r => r.st.code === 'EXPIRED').length})`]
               ].map(([id, lbl]) => (
-                <button key={id} type="button" className={`pill-btn ${filter === id ? 'active' : ''}`} onClick={() => setFilter(id)}>
+                <button key={id} type="button" className={`pill-btn ${filter === id ? 'active' : ''}`} onClick={() => { setFilter(id); batchesPg.setPage(1); }}>
                   {lbl}
                 </button>
               ))}
@@ -121,13 +129,13 @@ export default function InventoryPage({
                 className="input input--sm"
                 placeholder="Search medicine, batch, rack..."
                 value={search}
-                onChange={e => setSearch(e.target.value)}
+                onChange={e => { setSearch(e.target.value); batchesPg.setPage(1); }}
               />
             </div>
           </div>
 
           {(() => {
-            const showDisposeCol = canEditInv && filteredBatches.some(r => r.st.code === 'EXPIRED');
+            const showDisposeCol = canEditInv && batchesPg.pageItems.some(r => r.st.code === 'EXPIRED');
             return (
               <div className="glass-panel">
                 <div className="table-wrap">
@@ -142,10 +150,10 @@ export default function InventoryPage({
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredBatches.length === 0 ? (
+                      {batchesPg.pageItems.length === 0 ? (
                         <tr><td colSpan={showDisposeCol ? 5 : 4} className="empty-cell">No batches found for current filter.</td></tr>
                       ) : (
-                        filteredBatches.map(({ b, med, totalBase, st, isLow }) => (
+                        batchesPg.pageItems.map(({ b, med, totalBase, st, isLow }) => (
                           <tr key={b.id}>
                             <td data-label="Medicine">
                               <button
@@ -187,6 +195,15 @@ export default function InventoryPage({
                     </tbody>
                   </table>
                 </div>
+                <div style={{ padding: '0 14px 12px' }}>
+                  <PaginationBar
+                    page={batchesPg.page}
+                    totalPages={batchesPg.totalPages}
+                    totalItems={batchesPg.totalItems}
+                    pageSize={batchesPg.pageSize}
+                    onPageChange={batchesPg.setPage}
+                  />
+                </div>
               </div>
             );
           })()}
@@ -207,7 +224,7 @@ export default function InventoryPage({
                 </tr>
               </thead>
               <tbody>
-                {db.medicines.map(m => {
+                {masterPg.pageItems.map(m => {
                   const medBatches = shopBatches
                     .filter(b => b.medicine_id === m.id && getBatchTotalBase(b, m) > 0)
                     .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
@@ -262,6 +279,15 @@ export default function InventoryPage({
               </tbody>
             </table>
           </div>
+          <div style={{ padding: '0 14px 12px' }}>
+            <PaginationBar
+              page={masterPg.page}
+              totalPages={masterPg.totalPages}
+              totalItems={masterPg.totalItems}
+              pageSize={masterPg.pageSize}
+              onPageChange={masterPg.setPage}
+            />
+          </div>
         </div>
       )}
 
@@ -284,10 +310,10 @@ export default function InventoryPage({
                 </tr>
               </thead>
               <tbody>
-                {shopQuarantine.length === 0 ? (
+                {qrnPg.pageItems.length === 0 ? (
                   <tr><td colSpan={canApprove ? 7 : 6} className="empty-cell">No items in quarantine.</td></tr>
                 ) : (
-                  shopQuarantine.map(q => (
+                  qrnPg.pageItems.map(q => (
                     <tr key={q.id}>
                       <td data-label="Return / Inv" className="mono cell-title">{q.return_id}<div className="cell-sub">{q.sales_invoice_id}</div></td>
                       <td data-label="Customer">{q.party_name}</td>
@@ -299,7 +325,7 @@ export default function InventoryPage({
                       <td data-label="Credit" className="num">{fmtINR(q.credit_amount)}</td>
                       <td data-label="Status">
                         <span className={`badge ${q.status === 'QUARANTINE' ? 'badge--warn' : q.status === 'APPROVED_RESTOCK' ? 'badge--ok' : 'badge--danger'}`}>
-                          {q.status}
+                          {q.status === 'QUARANTINE' ? 'Pending Approval' : q.status === 'APPROVED_RESTOCK' ? 'Approved & Credited' : 'Scrapped'}
                         </span>
                       </td>
                       {canApprove && (
@@ -307,7 +333,7 @@ export default function InventoryPage({
                           {q.status === 'QUARANTINE' ? (
                             <div style={{ display: 'inline-flex', gap: 6 }}>
                               <button type="button" className="btn btn-tint btn--xs" onClick={() => onInspectQuarantine(q.id, true)}>
-                                Approve
+                                Approve &amp; Credit
                               </button>
                               <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onInspectQuarantine(q.id, false)}>
                                 Reject
@@ -323,6 +349,15 @@ export default function InventoryPage({
                 )}
               </tbody>
             </table>
+          </div>
+          <div style={{ padding: '0 14px 12px' }}>
+            <PaginationBar
+              page={qrnPg.page}
+              totalPages={qrnPg.totalPages}
+              totalItems={qrnPg.totalItems}
+              pageSize={qrnPg.pageSize}
+              onPageChange={qrnPg.setPage}
+            />
           </div>
         </div>
       )}
@@ -345,10 +380,10 @@ export default function InventoryPage({
                 </tr>
               </thead>
               <tbody>
-                {shopLedger.length === 0 ? (
+                {ledgerPg.pageItems.length === 0 ? (
                   <tr><td colSpan={6} className="empty-cell">No stock ledger entries yet.</td></tr>
                 ) : (
-                  shopLedger.map(l => (
+                  ledgerPg.pageItems.map(l => (
                     <tr key={l.id}>
                       <td data-label="Date" className="secondary">{l.date}</td>
                       <td data-label="Ref Doc" className="mono cell-title">{l.ref_doc}</td>
@@ -364,6 +399,15 @@ export default function InventoryPage({
                 )}
               </tbody>
             </table>
+          </div>
+          <div style={{ padding: '0 14px 12px' }}>
+            <PaginationBar
+              page={ledgerPg.page}
+              totalPages={ledgerPg.totalPages}
+              totalItems={ledgerPg.totalItems}
+              pageSize={ledgerPg.pageSize}
+              onPageChange={ledgerPg.setPage}
+            />
           </div>
         </div>
       )}
@@ -426,9 +470,14 @@ export default function InventoryPage({
           });
 
         const medBatchIds = new Set(medBatches.map(b => b.id));
-        const recentLedger = db.stock_ledger
-          .filter(l => l.shop_id === activeShop.shop_id && (medBatchIds.has(l.batch_id) || l.medicine_name === med.name))
-          .slice(0, 12);
+        const allMedLedger = db.stock_ledger
+          .filter(l => l.shop_id === activeShop.shop_id && (medBatchIds.has(l.batch_id) || l.medicine_name === med.name));
+        const directInBase = allMedLedger
+          .filter(l => (l.ref_doc === 'DIRECT-STOCK' || String(l.ref_doc).startsWith('OPENING')) && Number(l.qty_in_base) > 0)
+          .reduce((s, l) => s + Number(l.qty_in_base || 0), 0);
+        const directInStrips = round2(directInBase / Math.max(1, med.tabs_per_strip));
+        const totalInStrips = round2(totalPurStrips + directInStrips);
+        const recentLedger = allMedLedger.slice(0, 12);
 
         return (
           <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setInspectMed(null); }}>
@@ -488,9 +537,17 @@ export default function InventoryPage({
                     </div>
                   </div>
                   <div className="kpi-card">
-                    <div className="kpi-label">Total Purchased</div>
-                    <div className="kpi-val text-accent">{totalPurStrips} Str</div>
-                    <div className="kpi-sub">{fmtINR(totalPurAmount)} across {purchaseHistory.length} bill(s)</div>
+                    <div className="kpi-label">Total Stock In</div>
+                    <div className="kpi-val text-accent">{totalInStrips} Str</div>
+                    <div className="kpi-sub">
+                      {purchaseHistory.length > 0 && directInStrips > 0
+                        ? `${totalPurStrips} Str Pur (${fmtINR(totalPurAmount)}) + ${directInStrips} Str Direct`
+                        : purchaseHistory.length > 0
+                          ? `${fmtINR(totalPurAmount)} across ${purchaseHistory.length} bill(s)`
+                          : directInStrips > 0
+                            ? `${directInStrips} Str (${directInBase} ${med.base_unit}s) Direct Opening`
+                            : 'No stock additions recorded yet'}
+                    </div>
                   </div>
                   <div className="kpi-card">
                     <div className="kpi-label">Total Sold</div>
@@ -649,7 +706,7 @@ export default function InventoryPage({
                   shopId={activeShop.shop_id}
                   title="Medicine Stock & Movement Report"
                   docNo={med.rack_id}
-                  date={TODAY}
+                  date={today}
                   extraLines={[`HSN: ${med.hsn} · GST: ${med.gst_rate}%`]}
                 />
 
@@ -673,8 +730,8 @@ export default function InventoryPage({
                     <strong>{validBaseStock.toLocaleString('en-IN')} {med.base_unit}s</strong>
                   </div>
                   <div className="inv-summary-box">
-                    <div style={{ fontSize: 10, color: '#64748B' }}>Purchased</div>
-                    <strong>{totalPurStrips} Str ({fmtINR(totalPurAmount)})</strong>
+                    <div style={{ fontSize: 10, color: '#64748B' }}>Total Stock In</div>
+                    <strong>{totalInStrips} Str ({fmtINR(totalPurAmount)})</strong>
                   </div>
                   <div className="inv-summary-box">
                     <div style={{ fontSize: 10, color: '#64748B' }}>Sold</div>
@@ -772,7 +829,7 @@ export default function InventoryPage({
                 )}
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 18, fontSize: 11, color: '#475569' }}>
-                  <div>Generated on {TODAY}</div>
+                  <div>Generated on {today}</div>
                   <div style={{ fontWeight: 600, color: '#0F172A' }}>For {activeShop.name} — Authorized Signatory</div>
                 </div>
               </div>
@@ -795,7 +852,7 @@ export default function InventoryPage({
                   : 'Stock Movement Ledger'
           }
           docNo={activeShop.shop_id}
-          date={TODAY}
+          date={today}
         />
 
         {view === 'batches' && (

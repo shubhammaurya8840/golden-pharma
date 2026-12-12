@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { TODAY, fmtINR, round2 } from '../utils/pharmaMath';
+import { getTodayStr, fmtINR, round2 } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
+import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function ClosingsControlPage({
   db,
@@ -16,6 +17,7 @@ export default function ClosingsControlPage({
   const isSuper = user.role === 'SUPERADMIN';
   const canApprove = !isSuper && hasPerm(user, 'approve_requests');
   const canSubmitEod = !isSuper && hasPerm(user, 'submit_eod');
+  const today = getTodayStr();
 
   const [subTab, setSubTab] = useState(
     initialSubTab === 'approvals' && canApprove ? 'approvals' : 'closing'
@@ -31,16 +33,23 @@ export default function ClosingsControlPage({
 
   const shopClosings = db.day_closings.filter(c => c.shop_id === activeShop.shop_id);
   const pendingPriorClosing = shopClosings.find(
-    c => c.business_date < TODAY && (c.status === 'PENDING' || c.status === 'MISMATCHED')
+    c => c.business_date < today && (c.status === 'PENDING' || c.status === 'MISMATCHED')
   );
-  const todayClosing = shopClosings.find(c => c.business_date === TODAY);
+  const todayClosing = shopClosings.find(c => c.business_date === today);
   const targetClosing = pendingPriorClosing || todayClosing;
 
+  const todaySales = db.sales_invoices.filter(
+    i => i.shop_id === activeShop.shop_id && i.status === 'POSTED' && i.date === today
+  );
+  const todayBilledTotal = round2(todaySales.reduce((s, i) => s + Number(i.total || 0), 0));
+  const todayPaidAtBilling = round2(todaySales.reduce((s, i) => s + Number(i.paid || 0), 0));
+  const todayCreditSales = round2(Math.max(0, todayBilledTotal - todayPaidAtBilling));
+
   const todayCashSys = db.party_ledger
-    .filter(l => l.shop_id === activeShop.shop_id && l.date === TODAY && l.mode === 'Cash')
+    .filter(l => l.shop_id === activeShop.shop_id && l.date === today && l.mode === 'Cash')
     .reduce((s, l) => s + l.credit - l.debit, 0);
   const todayUpiSys = db.party_ledger
-    .filter(l => l.shop_id === activeShop.shop_id && l.date === TODAY && l.mode === 'UPI')
+    .filter(l => l.shop_id === activeShop.shop_id && l.date === today && l.mode === 'UPI')
     .reduce((s, l) => s + l.credit - l.debit, 0);
 
   const expectedCash = pendingPriorClosing ? pendingPriorClosing.expected_cash : Math.max(0, round2(todayCashSys));
@@ -75,6 +84,10 @@ export default function ClosingsControlPage({
   const pendingCancelsCount = shopCancelReqs.filter(c => c.status === 'PENDING').length;
   const totalPendingApprovals = pendingCancelsCount + pendingQuarantine.length + reviewClosings.length;
 
+  const closingsPg = usePagination(shopClosings, 10);
+  const cancelPg = usePagination(shopCancelReqs, 10);
+  const qrnPg = usePagination(shopQuarantine, 10);
+
   function fmtMoney(n) {
     return `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
@@ -96,7 +109,7 @@ export default function ClosingsControlPage({
     onSubmitDayClosing({
       closingId: targetClosing?.id || null,
       shop_id: activeShop.shop_id,
-      business_date: pendingPriorClosing ? pendingPriorClosing.business_date : TODAY,
+      business_date: pendingPriorClosing ? pendingPriorClosing.business_date : today,
       expected_cash: expectedCash,
       expected_upi: expectedUpi,
       actual_cash: round2(Number(actualCash) || 0),
@@ -128,24 +141,52 @@ export default function ClosingsControlPage({
       {subTab === 'closing' && (
         <div className="stack-md">
           <div className="glass-panel panel-pad stack-md">
-            <div>
-              <h2 className="panel-title">
-                {pendingPriorClosing
-                  ? `Pending Prior Day Closing (${pendingPriorClosing.business_date})`
-                  : `Today's Day-End Cash & UPI Tally (${TODAY})`}
-              </h2>
-              <p className="cell-sub">
-                Submit physical Cash and UPI count for Admin verification. Any variance locks billing until Admin review.
-              </p>
+            <div className="toolbar" style={{ marginBottom: 0 }}>
+              <div>
+                <h2 className="panel-title">
+                  {pendingPriorClosing
+                    ? `Pending Prior Day Closing (${pendingPriorClosing.business_date})`
+                    : `Today's Day-End Cash & UPI Tally (${today})`}
+                </h2>
+                <p className="cell-sub">
+                  Includes Cash/UPI collected on today&apos;s sales bills and customer Khata receipts.
+                </p>
+              </div>
+              <span className="badge badge--neutral num">
+                {todaySales.length} Bill{todaySales.length === 1 ? '' : 's'} Today · Billed {fmtINR(todayBilledTotal)}
+              </span>
             </div>
 
-            {isSuper ? (
-              <div className="notice notice--info">
-                <div>
-                  <strong>Read-Only View:</strong> Super Admin monitors closing status only. Only Admin / authorized staff submit or approve Day-End Tallies.
+            <div className="grid-4">
+              <div className="glass-well" style={{ padding: '10px 12px' }}>
+                <div className="cell-sub">System Cash</div>
+                <strong style={{ fontSize: 15 }}>{fmtINR(expectedCash)}</strong>
+              </div>
+              <div className="glass-well" style={{ padding: '10px 12px' }}>
+                <div className="cell-sub">System UPI</div>
+                <strong style={{ fontSize: 15 }}>{fmtINR(expectedUpi)}</strong>
+              </div>
+              <div className="glass-well" style={{ padding: '10px 12px' }}>
+                <div className="cell-sub">Credit Sales Today</div>
+                <strong style={{ fontSize: 15 }}>{fmtINR(todayCreditSales)}</strong>
+              </div>
+              <div className="glass-well" style={{ padding: '10px 12px' }}>
+                <div className="cell-sub">Closing Status</div>
+                <div style={{ marginTop: 2 }}>
+                  <span className={`badge ${badgeClassForStatus(targetClosing?.status || 'OPEN')}`}>
+                    {targetClosing?.status === 'RECONCILED'
+                      ? 'Approved'
+                      : targetClosing?.status === 'PENDING'
+                        ? 'Waiting Approval'
+                        : targetClosing?.status === 'MISMATCHED'
+                          ? 'Mismatch Lock'
+                          : 'Open'}
+                  </span>
                 </div>
               </div>
-            ) : isTodayDone ? (
+            </div>
+
+            {isSuper ? null : isTodayDone ? (
               <div className="notice notice--ok">
                 <div>
                   <strong>Approved by Admin:</strong> Cash ({fmtINR(targetClosing.actual_cash)}) and UPI ({fmtINR(targetClosing.actual_upi)}) for <span className="mono">{targetClosing.business_date}</span> are approved and locked against duplicate requests.
@@ -154,7 +195,7 @@ export default function ClosingsControlPage({
             ) : isTodayPending ? (
               <div className="notice notice--warn">
                 <div>
-                  <strong>Waiting for Admin Approval:</strong> Tally for <span className="mono">{targetClosing.business_date}</span> (Cash {fmtINR(targetClosing.actual_cash)}, UPI {fmtINR(targetClosing.actual_upi)}) has been submitted and is pending Admin approval. Duplicate submission is disabled.
+                  <strong>Waiting for Admin Approval:</strong> Tally for <span className="mono">{targetClosing.business_date}</span> (Cash {fmtINR(targetClosing.actual_cash)}, UPI {fmtINR(targetClosing.actual_upi)}) has been submitted and is pending Admin review.
                 </div>
               </div>
             ) : isTodayMismatched ? (
@@ -165,7 +206,7 @@ export default function ClosingsControlPage({
               </div>
             ) : !canSubmitEod ? (
               <div className="notice notice--warn">
-                <div>Day-End submission permission is currently disabled for your account.</div>
+                <div>Day-End submission access is disabled for your account.</div>
               </div>
             ) : (
               <form onSubmit={handleClosingSubmit} className="stack-md">
@@ -183,18 +224,10 @@ export default function ClosingsControlPage({
                     </div>
                   </div>
                 )}
-                <div className="grid-4">
-                  <div className="glass-well" style={{ padding: '10px 12px' }}>
-                    <div className="cell-sub">System Cash</div>
-                    <strong style={{ fontSize: 15 }}>{fmtINR(expectedCash)}</strong>
-                  </div>
+                <div className="grid-2">
                   <div>
                     <label className="label">Actual Physical Cash (₹)</label>
                     <input type="number" step="0.01" className="input num" value={actualCash} onChange={e => setActualCash(e.target.value)} required />
-                  </div>
-                  <div className="glass-well" style={{ padding: '10px 12px' }}>
-                    <div className="cell-sub">System UPI</div>
-                    <strong style={{ fontSize: 15 }}>{fmtINR(expectedUpi)}</strong>
                   </div>
                   <div>
                     <label className="label">Actual UPI Settled (₹)</label>
@@ -234,10 +267,10 @@ export default function ClosingsControlPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {shopClosings.length === 0 ? (
-                    <tr><td colSpan={canApprove ? 6 : 5} className="empty-cell">No closing records for this shop.</td></tr>
+                  {closingsPg.pageItems.length === 0 ? (
+                    <tr><td colSpan={canApprove ? 6 : 5} className="empty-cell">No closing records yet.</td></tr>
                   ) : (
-                    shopClosings.map(dc => (
+                    closingsPg.pageItems.map(dc => (
                       <tr key={dc.id}>
                         <td data-label="Date" className="mono cell-title">{dc.business_date}</td>
                         <td data-label="Expected" className="num">{fmtINR(dc.expected_cash + dc.expected_upi)}</td>
@@ -271,6 +304,15 @@ export default function ClosingsControlPage({
                   )}
                 </tbody>
               </table>
+            </div>
+            <div style={{ padding: '0 14px 12px' }}>
+              <PaginationBar
+                page={closingsPg.page}
+                totalPages={closingsPg.totalPages}
+                totalItems={closingsPg.totalItems}
+                pageSize={closingsPg.pageSize}
+                onPageChange={closingsPg.setPage}
+              />
             </div>
           </div>
         </div>
@@ -347,10 +389,10 @@ export default function ClosingsControlPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {shopCancelReqs.length === 0 ? (
+                  {cancelPg.pageItems.length === 0 ? (
                     <tr><td colSpan={6} className="empty-cell">No reversal requests in queue.</td></tr>
                   ) : (
-                    shopCancelReqs.map(req => (
+                    cancelPg.pageItems.map(req => (
                       <tr key={req.id}>
                         <td data-label="Req #" className="mono cell-title">{req.id}<div className="cell-sub">{req.created_at}</div></td>
                         <td data-label="Document" className="mono cell-title">
@@ -386,6 +428,15 @@ export default function ClosingsControlPage({
                 </tbody>
               </table>
             </div>
+            <div style={{ padding: '0 14px 12px' }}>
+              <PaginationBar
+                page={cancelPg.page}
+                totalPages={cancelPg.totalPages}
+                totalItems={cancelPg.totalItems}
+                pageSize={cancelPg.pageSize}
+                onPageChange={cancelPg.setPage}
+              />
+            </div>
           </div>
 
           <div className="glass-panel">
@@ -400,16 +451,16 @@ export default function ClosingsControlPage({
                     <th>Customer</th>
                     <th>Medicine &amp; Batch</th>
                     <th className="num">Qty (Base)</th>
-                    <th className="num">Credit</th>
+                    <th className="num">Credit Hold</th>
                     <th>Status</th>
                     <th className="num">Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {shopQuarantine.length === 0 ? (
+                  {qrnPg.pageItems.length === 0 ? (
                     <tr><td colSpan={7} className="empty-cell">No quarantine returns awaiting inspection.</td></tr>
                   ) : (
-                    shopQuarantine.map(q => (
+                    qrnPg.pageItems.map(q => (
                       <tr key={q.id}>
                         <td data-label="Return / Inv" className="mono cell-title">
                           {q.return_id}
@@ -428,14 +479,14 @@ export default function ClosingsControlPage({
                         <td data-label="Credit" className="num">{fmtMoney(q.credit_amount)}</td>
                         <td data-label="Status">
                           <span className={`badge ${q.status === 'QUARANTINE' ? 'badge--warn' : q.status === 'APPROVED_RESTOCK' ? 'badge--ok' : 'badge--danger'}`}>
-                            {q.status}
+                            {q.status === 'QUARANTINE' ? 'Pending Approval' : q.status === 'APPROVED_RESTOCK' ? 'Approved & Credited' : 'Scrapped'}
                           </span>
                         </td>
                         <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
                           {q.status === 'QUARANTINE' ? (
                             <div style={{ display: 'inline-flex', gap: 6 }}>
                               <button type="button" className="btn btn-tint btn--xs" onClick={() => onInspectQuarantine && onInspectQuarantine(q.id, true)}>
-                                Approve
+                                Approve &amp; Credit
                               </button>
                               <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => onInspectQuarantine && onInspectQuarantine(q.id, false)}>
                                 Scrap
@@ -450,6 +501,15 @@ export default function ClosingsControlPage({
                   )}
                 </tbody>
               </table>
+            </div>
+            <div style={{ padding: '0 14px 12px' }}>
+              <PaginationBar
+                page={qrnPg.page}
+                totalPages={qrnPg.totalPages}
+                totalItems={qrnPg.totalItems}
+                pageSize={qrnPg.pageSize}
+                onPageChange={qrnPg.setPage}
+              />
             </div>
           </div>
         </div>
