@@ -17,6 +17,19 @@ import {
 } from '../security.js';
 import { hasPerm, resolvePermissions } from '../permissions.js';
 import { deductStockTx } from './inventory.js';
+import {
+  buildPagination,
+  loadClosingsSlice,
+  loadCoreContext,
+  loadInventorySlice,
+  loadOverviewSlice,
+  loadPartiesSlice,
+  loadPurchaseSlice,
+  loadReturnsSlice,
+  loadSalesSlice,
+  loadUsersSlice,
+  parsePageParams
+} from './stateViews.js';
 import { getTodayStr, addDays, getBatchTotalBase, isDLExpired, round2, tabsPerCarton } from '../utils/pharmaMath.js';
 
 export const erpRouter = express.Router();
@@ -81,233 +94,101 @@ erpRouter.get('/auth/me', requireAuth, (req, res) => {
   res.json({ user: req.user });
 });
 
-// GET /api/v1/state — Authority & Channel-isolated full state bootstrap
+// GET /api/v1/states — Indian States & GST State Codes Master Table
+erpRouter.get('/states', requireAuth, async (req, res, next) => {
+  try {
+    const r = await query('SELECT code, name, state_type FROM states WHERE is_active = TRUE ORDER BY name ASC');
+    res.json({ states: r.rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/state — Lightweight user/master bootstrap OR single view slice via query params
+// Query params: ?view=user|pulse|overview|sales|purchase|inventory|returns|parties|closings|users
+//               &subTab=...&page=1&limit=12&search=...&filter=...&masters=1
 erpRouter.get('/state', requireAuth, async (req, res, next) => {
   try {
     const user = req.user;
-    const isSuper = user.role === 'SUPERADMIN';
-    const isAdminOrSuper = user.role === 'ADMIN' || isSuper;
-    const canSeePurchases = isSuper || isAdminOrSuper || hasPerm(user, 'create_purchase') || hasPerm(user, 'view_purchase_cost');
-    const canSeeParties = isSuper || isAdminOrSuper || hasPerm(user, 'manage_parties');
-    const channel = user.panel_scope === 'RETAIL' ? 'RETAIL' : 'WHOLESALE';
+    const view = String(req.query.view || 'user').trim().toLowerCase();
+    const includeMasters = req.query.masters === '1' || req.query.includeMasters === 'true';
+    const core = await loadCoreContext(user, includeMasters);
 
-    const [
-      shopRes,
-      catRes,
-      medRes,
-      batchRes,
-      partyRes,
-      invRes,
-      invItemRes,
-      retRes,
-      qrnRes,
-      crRes,
-      dcRes,
-      slRes,
-      plRes,
-      notifRes,
-      cntRes
-    ] = await Promise.all([
-      query('SELECT * FROM shops ORDER BY shop_id ASC LIMIT 1'),
-      query('SELECT id, name FROM medicine_categories ORDER BY name ASC'),
-      query('SELECT * FROM medicines WHERE is_active = TRUE ORDER BY created_at DESC, id DESC'),
-      query('SELECT * FROM batches ORDER BY updated_at DESC, id DESC'),
-      isSuper || canSeeParties
-        ? (isSuper
-            ? query('SELECT * FROM parties ORDER BY created_at DESC, id DESC')
-            : query('SELECT * FROM parties WHERE panel_scope = $1 ORDER BY created_at DESC, id DESC', [channel]))
-        : query("SELECT * FROM parties WHERE panel_scope = $1 AND type = 'Customer' ORDER BY created_at DESC, id DESC", [channel]),
-      isSuper
-        ? query('SELECT * FROM sales_invoices ORDER BY created_at DESC, id DESC')
-        : query('SELECT * FROM sales_invoices WHERE channel = $1 ORDER BY created_at DESC, id DESC', [channel]),
-      query('SELECT * FROM sales_invoice_items ORDER BY id ASC'),
-      query('SELECT * FROM sales_returns ORDER BY created_at DESC, id DESC'),
-      query('SELECT * FROM quarantine_items ORDER BY id DESC'),
-      query('SELECT * FROM cancel_requests ORDER BY created_at DESC, id DESC'),
-      query('SELECT * FROM day_closings ORDER BY business_date DESC'),
-      isAdminOrSuper
-        ? query('SELECT * FROM stock_ledger ORDER BY created_at DESC LIMIT 200')
-        : query('SELECT * FROM stock_ledger WHERE channel = $1 ORDER BY created_at DESC LIMIT 200', [channel]),
-      isSuper || canSeeParties
-        ? (isSuper
-            ? query('SELECT * FROM party_ledger ORDER BY created_at ASC, id ASC')
-            : query('SELECT * FROM party_ledger WHERE panel_scope = $1 ORDER BY created_at ASC, id ASC', [channel]))
-        : query(
-            `SELECT pl.* FROM party_ledger pl
-             JOIN parties p ON p.id = pl.party_id
-             WHERE pl.panel_scope = $1 AND p.type = 'Customer'
-             ORDER BY pl.created_at ASC, pl.id ASC`,
-            [channel]
-          ),
-      query(
-        `SELECT * FROM notifications
-         WHERE target_roles @> $1::jsonb
-         ORDER BY created_at DESC LIMIT 80`,
-        [JSON.stringify([user.role])]
-      ),
-      query("SELECT counter_key, val FROM doc_counters WHERE shop_id = 'SHOP-1'")
-    ]);
-
-    let purchases = [];
-    let pending_pos = [];
-    // Stealth logging: audit_logs are NEVER returned in /state (only via /superadmin/oversight for SUPERADMIN)
-    const audit_logs = [];
-    let users = [];
-
-    if (canSeePurchases && (isSuper || user.panel_scope !== 'RETAIL')) {
-      const [purRes, purItemRes, poRes] = await Promise.all([
-        query('SELECT * FROM purchases ORDER BY created_at DESC, id DESC'),
-        query('SELECT * FROM purchase_items ORDER BY id ASC'),
-        query('SELECT * FROM pending_pos ORDER BY created_at DESC')
-      ]);
-      const pItemMap = new Map();
-      for (const it of purItemRes.rows) {
-        const list = pItemMap.get(it.purchase_id) || [];
-        list.push({
-          ...it,
-          rate_per_strip: Number(it.rate_per_strip),
-          gst_rate: Number(it.gst_rate),
-          taxable: Number(it.taxable),
-          gst_amt: Number(it.gst_amt),
-          amount: Number(it.amount)
-        });
-        pItemMap.set(it.purchase_id, list);
-      }
-      purchases = purRes.rows.map(p => ({
-        ...p,
-        subtotal: Number(p.subtotal),
-        total_gst: Number(p.total_gst),
-        total: Number(p.total),
-        paid: Number(p.paid),
-        items: pItemMap.get(p.id) || []
-      }));
-      pending_pos = poRes.rows.map(po => ({
-        ...po,
-        rate_per_strip: Number(po.rate_per_strip),
-        gst_rate: Number(po.gst_rate)
-      }));
+    if (view === 'user' || view === 'pulse') {
+      return res.json({ view, ...core, audit_logs: [] });
     }
 
-    if (isSuper) {
-      const uRes = await query(
-        'SELECT id, username, role, panel_scope, name, title, is_active, permissions, password_enc, created_at FROM users ORDER BY created_at DESC, id DESC'
-      );
-      users = uRes.rows.map(u => {
-        const { password_enc, ...rest } = u;
-        return {
-          ...rest,
-          visible_password: decryptPassword(password_enc),
-          permissions: resolvePermissions(u)
-        };
-      });
-    }
+    let slice = {};
+    if (view === 'overview') slice = await loadOverviewSlice(user);
+    else if (view === 'sales') slice = await loadSalesSlice(user, req.query);
+    else if (view === 'purchase') slice = await loadPurchaseSlice(user, req.query);
+    else if (view === 'inventory') slice = await loadInventorySlice(user, req.query);
+    else if (view === 'returns') slice = await loadReturnsSlice(user, req.query);
+    else if (view === 'parties') slice = await loadPartiesSlice(user, req.query);
+    else if (view === 'closings') slice = await loadClosingsSlice(user, req.query);
+    else if (view === 'users') slice = await loadUsersSlice(user, req.query);
 
-    const invItemsMap = new Map();
-    for (const it of invItemRes.rows) {
-      const list = invItemsMap.get(it.invoice_id) || [];
-      list.push({
-        ...it,
-        rate_per_base: Number(it.rate_per_base),
-        gst_rate: Number(it.gst_rate),
-        taxable: Number(it.taxable),
-        gst_amt: Number(it.gst_amt),
-        amount: Number(it.amount)
-      });
-      invItemsMap.set(it.invoice_id, list);
-    }
+    return res.json({ view, ...core, ...slice, audit_logs: [] });
+  } catch (err) {
+    next(err);
+  }
+});
 
-    const counters = {};
-    for (const c of cntRes.rows) counters[c.counter_key] = Number(c.val);
+// GET /api/v1/documents/:docType/:docId — On-demand single Invoice or Purchase Voucher lookup for Print/View
+erpRouter.get('/documents/:docType/:docId', requireAuth, async (req, res, next) => {
+  try {
+    const kind = String(req.params.docType || '').toUpperCase();
+    const docId = String(req.params.docId || '').trim();
+    const isSuper = req.user.role === 'SUPERADMIN';
 
-    const shopRow = shopRes.rows[0];
-    const shop = shopRow
-      ? {
-          shop_id: shopRow.shop_id,
-          name: shopRow.name,
-          shortName: shopRow.short_name,
-          address: shopRow.address,
-          state: shopRow.state,
-          stateCode: shopRow.state_code,
-          gstin: shopRow.gstin,
-          dl_number_1: shopRow.dl_number_1,
-          dl_number_2: shopRow.dl_number_2,
-          phone: shopRow.phone
+    if (kind === 'PURCHASE') {
+      const canSeePurchases = isSuper || req.user.role === 'ADMIN' || hasPerm(req.user, 'create_purchase') || hasPerm(req.user, 'view_purchase_cost');
+      if (!canSeePurchases) return res.status(403).json({ error: 'Access denied to purchase vouchers.' });
+      const purRes = await query('SELECT * FROM purchases WHERE id = $1', [docId]);
+      const p = purRes.rows[0];
+      if (!p) return res.status(404).json({ error: 'Purchase voucher not found.' });
+      const itemsRes = await query('SELECT * FROM purchase_items WHERE purchase_id = $1 ORDER BY id ASC', [docId]);
+      return res.json({
+        doc: {
+          ...p,
+          docType: 'PURCHASE',
+          subtotal: Number(p.subtotal),
+          total_gst: Number(p.total_gst),
+          total: Number(p.total),
+          paid: Number(p.paid),
+          items: itemsRes.rows.map(it => ({
+            ...it,
+            rate_per_strip: Number(it.rate_per_strip),
+            gst_rate: Number(it.gst_rate),
+            taxable: Number(it.taxable),
+            gst_amt: Number(it.gst_amt),
+            amount: Number(it.amount)
+          }))
         }
-      : null;
+      });
+    }
 
-    res.json({
-      user: {
-        id: user.id,
-        username: user.username,
-        role: user.role,
-        panel_scope: user.panel_scope,
-        name: user.name,
-        title: user.title,
-        permissions: user.permissions
-      },
-      shop,
-      categories: catRes.rows,
-      medicines: medRes.rows.map(m => ({
-        ...m,
-        gst_rate: Number(m.gst_rate),
-        mrp_per_strip: Number(m.mrp_per_strip),
-        ptr_per_strip: Number(m.ptr_per_strip)
-      })),
-      batches: batchRes.rows.map(b => sanitizeBatchForUser(b, user)),
-      parties: partyRes.rows.map(p => ({
-        id: p.id,
-        shop_id: p.shop_id,
-        panel_scope: p.panel_scope,
-        name: p.name,
-        type: p.type,
-        mobile: p.mobile,
-        state: p.state,
-        stateCode: p.state_code,
-        gstin: p.gstin,
-        dlNo: p.dl_no,
-        dlExpiry: p.dl_expiry,
-        openingBalance: Number(p.opening_balance),
-        currentBalance: Number(p.current_balance)
-      })),
-      sales_invoices: invRes.rows.map(inv => ({
+    const invRes = await query('SELECT * FROM sales_invoices WHERE id = $1', [docId]);
+    const inv = invRes.rows[0];
+    if (!inv) return res.status(404).json({ error: 'Sales invoice not found.' });
+    const itemsRes = await query('SELECT * FROM sales_invoice_items WHERE invoice_id = $1 ORDER BY id ASC', [docId]);
+    return res.json({
+      doc: {
         ...inv,
+        docType: 'SALE',
         subtotal: Number(inv.subtotal),
         total_gst: Number(inv.total_gst),
         total: Number(inv.total),
         paid: Number(inv.paid),
-        items: invItemsMap.get(inv.id) || []
-      })),
-      purchases,
-      pending_pos,
-      sales_returns: retRes.rows.map(r => ({
-        ...r,
-        original_rate_per_base: Number(r.original_rate_per_base),
-        gst_rate: Number(r.gst_rate),
-        credit_amount: Number(r.credit_amount)
-      })),
-      quarantine_items: qrnRes.rows.map(q => ({
-        ...q,
-        credit_amount: Number(q.credit_amount)
-      })),
-      cancel_requests: crRes.rows,
-      blind_audits: [],
-      day_closings: dcRes.rows.map(dc => ({
-        ...dc,
-        expected_cash: Number(dc.expected_cash),
-        expected_upi: Number(dc.expected_upi),
-        actual_cash: dc.actual_cash === null ? null : Number(dc.actual_cash),
-        actual_upi: dc.actual_upi === null ? null : Number(dc.actual_upi)
-      })),
-      stock_ledger: slRes.rows,
-      party_ledger: plRes.rows.map(pl => ({
-        ...pl,
-        debit: Number(pl.debit),
-        credit: Number(pl.credit)
-      })),
-      audit_logs,
-      notifications: notifRes.rows,
-      users,
-      counters
+        items: itemsRes.rows.map(it => ({
+          ...it,
+          rate_per_base: Number(it.rate_per_base),
+          gst_rate: Number(it.gst_rate),
+          taxable: Number(it.taxable),
+          gst_amt: Number(it.gst_amt),
+          amount: Number(it.amount)
+        }))
+      }
     });
   } catch (err) {
     next(err);
@@ -1446,6 +1327,137 @@ async function handleClosingReview(req, res, next) {
 erpRouter.post('/day-closings/:id/review', requireAuth, requirePermission('approve_requests'), handleClosingReview);
 erpRouter.post('/day-closings/:id/unlock', requireAuth, requirePermission('approve_requests'), handleClosingReview);
 
+// GET /api/v1/parties/:id/detail — On-demand 360° Party Khata, Medicine Breakdown & Payments
+erpRouter.get('/parties/:id/detail', requireAuth, async (req, res, next) => {
+  try {
+    const user = req.user;
+    const isSuper = user.role === 'SUPERADMIN';
+    const canSeeSuppliers = isSuper || user.role === 'ADMIN' || hasPerm(user, 'manage_parties') || hasPerm(user, 'create_purchase');
+
+    const pRes = await query('SELECT * FROM parties WHERE id = $1', [req.params.id]);
+    const p = pRes.rows[0];
+    if (!p) return res.status(404).json({ error: 'Party not found.' });
+    if (p.type === 'Supplier' && !canSeeSuppliers) {
+      return res.status(403).json({ error: 'Access denied to supplier records.' });
+    }
+
+    const party = {
+      id: p.id,
+      shop_id: p.shop_id,
+      panel_scope: p.panel_scope,
+      name: p.name,
+      type: p.type,
+      mobile: p.mobile,
+      state: p.state,
+      stateCode: p.state_code,
+      gstin: p.gstin,
+      dlNo: p.dl_no,
+      dlExpiry: p.dl_expiry,
+      openingBalance: Number(p.opening_balance),
+      currentBalance: Number(p.current_balance)
+    };
+    const isCust = party.type === 'Customer';
+
+    const [docsRes, ledgerRes, medsRes] = await Promise.all([
+      isCust
+        ? query("SELECT * FROM sales_invoices WHERE party_id = $1 AND status <> 'REVERSED' ORDER BY created_at DESC, id DESC LIMIT 100", [party.id])
+        : query('SELECT * FROM purchases WHERE supplier_id = $1 ORDER BY created_at DESC, id DESC LIMIT 100', [party.id]),
+      query('SELECT * FROM party_ledger WHERE party_id = $1 ORDER BY created_at ASC, id ASC', [party.id]),
+      query('SELECT id, tabs_per_strip FROM medicines')
+    ]);
+
+    const medTpsMap = new Map(medsRes.rows.map(m => [m.id, Math.max(1, Number(m.tabs_per_strip) || 1)]));
+    const docIds = docsRes.rows.map(d => d.id);
+    const itemsRes = docIds.length
+      ? (isCust
+          ? await query('SELECT * FROM sales_invoice_items WHERE invoice_id = ANY($1::text[]) ORDER BY id ASC', [docIds])
+          : await query('SELECT * FROM purchase_items WHERE purchase_id = ANY($1::text[]) ORDER BY id ASC', [docIds]))
+      : { rows: [] };
+
+    const itemsByDoc = new Map();
+    const medAggMap = new Map();
+    let totalStrips = 0;
+    let totalFreeStrips = 0;
+
+    for (const it of itemsRes.rows) {
+      const parentId = isCust ? it.invoice_id : it.purchase_id;
+      const list = itemsByDoc.get(parentId) || [];
+      list.push({
+        ...it,
+        ...(isCust ? { rate_per_base: Number(it.rate_per_base) } : { rate_per_strip: Number(it.rate_per_strip) }),
+        gst_rate: Number(it.gst_rate),
+        taxable: Number(it.taxable),
+        gst_amt: Number(it.gst_amt),
+        amount: Number(it.amount)
+      });
+      itemsByDoc.set(parentId, list);
+
+      const tps = medTpsMap.get(it.medicine_id) || 10;
+      const qtyStr = isCust ? round2((Number(it.base_qty) || 0) / tps) : Number(it.received_strips || 0);
+      const freeStr = isCust ? 0 : Number(it.free_strips || 0);
+      totalStrips = round2(totalStrips + qtyStr);
+      totalFreeStrips = round2(totalFreeStrips + freeStr);
+
+      const prev = medAggMap.get(it.medicine_name) || { name: it.medicine_name, strips: 0, freeStrips: 0, amount: 0, batches: new Set() };
+      prev.strips = round2(prev.strips + qtyStr);
+      prev.freeStrips = round2(prev.freeStrips + freeStr);
+      prev.amount = round2(prev.amount + Number(it.amount || 0));
+      if (it.batch_no) prev.batches.add(it.batch_no);
+      medAggMap.set(it.medicine_name, prev);
+    }
+
+    const docs = docsRes.rows.map(d => ({
+      ...d,
+      subtotal: Number(d.subtotal),
+      total_gst: Number(d.total_gst),
+      total: Number(d.total),
+      paid: Number(d.paid),
+      items: itemsByDoc.get(d.id) || []
+    }));
+
+    const ledgerEntries = ledgerRes.rows.map(pl => ({
+      ...pl,
+      debit: Number(pl.debit),
+      credit: Number(pl.credit)
+    }));
+
+    const totalBilled = round2(docs.reduce((s, d) => s + d.total, 0));
+    const totalPaidOrRec = round2(
+      ledgerEntries.reduce((s, l) => s + (isCust ? l.credit : l.debit), 0)
+    );
+
+    res.json({
+      party,
+      stats: {
+        isCust,
+        docs,
+        ledgerEntries,
+        medicineBreakdown: [...medAggMap.values()].map(m => ({ ...m, batches: [...m.batches] })),
+        totalBilled,
+        totalPaidOrRec,
+        totalStrips,
+        totalFreeStrips
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Helper to resolve state & GST code from States Master Table
+async function resolveMasterState(client, rawState, rawCode, gstin, fallbackName = 'Uttar Pradesh', fallbackCode = '09') {
+  const codeHint = String(rawCode || gstin?.slice(0, 2) || '').trim();
+  const nameHint = String(rawState || '').trim();
+  const stRes = await client.query(
+    'SELECT code, name FROM states WHERE code = $1 OR LOWER(name) = LOWER($2) LIMIT 1',
+    [codeHint, nameHint]
+  );
+  if (stRes.rows[0]) {
+    return { state: stRes.rows[0].name, stateCode: stRes.rows[0].code };
+  }
+  return { state: nameHint || fallbackName, stateCode: codeHint || fallbackCode };
+}
+
 // POST /api/v1/parties & PUT /api/v1/parties/:id (Permitted non-SuperAdmin staff)
 erpRouter.post('/parties', requireAuth, requirePermission('manage_parties'), async (req, res, next) => {
   try {
@@ -1459,10 +1471,11 @@ erpRouter.post('/parties', requireAuth, requirePermission('manage_parties'), asy
       const gstin = String(p.gstin || '').trim().toUpperCase();
       const opening = round2(Number(p.openingBalance) || 0);
       const scope = req.user.panel_scope === 'RETAIL' ? 'RETAIL' : (p.panel_scope || 'WHOLESALE');
+      const stInfo = await resolveMasterState(client, p.state, p.stateCode || p.state_code, gstin);
       await client.query(
         `INSERT INTO parties (id, shop_id, panel_scope, name, type, mobile, state, state_code, gstin, dl_no, dl_expiry, opening_balance, current_balance)
          VALUES ($1,'SHOP-1',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)`,
-        [id, scope, name, p.type, String(p.mobile || ''), String(p.state || 'Uttar Pradesh'), gstin.slice(0, 2) || '09', gstin, String(p.dlNo || ''), String(p.dlExpiry || addDays(getTodayStr(), 365)), opening]
+        [id, scope, name, p.type, String(p.mobile || ''), stInfo.state, stInfo.stateCode, gstin, String(p.dlNo || ''), String(p.dlExpiry || addDays(getTodayStr(), 365)), opening]
       );
       await writeAuditAndNotify(client, {
         user: req.user,
@@ -1472,10 +1485,10 @@ erpRouter.post('/parties', requireAuth, requirePermission('manage_parties'), asy
         entity_id: id,
         severity: 'WARN',
         before_state: 'New Party',
-        after_state: `Added ${p.type}: ${name}`,
-        after_json: { id, name, type: p.type, gstin, dlNo: p.dlNo }
+        after_state: `Added ${p.type}: ${name} (${stInfo.state})`,
+        after_json: { id, name, type: p.type, state: stInfo.state, state_code: stInfo.stateCode, gstin, dlNo: p.dlNo }
       });
-      return { id, name };
+      return { id, name, state: stInfo.state, stateCode: stInfo.stateCode };
     });
     res.status(201).json({ party });
   } catch (err) {
@@ -1493,11 +1506,12 @@ erpRouter.put('/parties/:id', requireAuth, requirePermission('manage_parties'), 
 
       const gstin = String(p.gstin ?? cur.gstin).trim().toUpperCase();
       const opening = round2(Number(p.openingBalance ?? cur.opening_balance));
+      const stInfo = await resolveMasterState(client, p.state ?? cur.state, p.stateCode ?? p.state_code, gstin, cur.state, cur.state_code);
       await client.query(
         `UPDATE parties
          SET name=$1, mobile=$2, state=$3, state_code=$4, gstin=$5, dl_no=$6, dl_expiry=$7, opening_balance=$8
          WHERE id=$9`,
-        [String(p.name ?? cur.name).trim(), String(p.mobile ?? cur.mobile), String(p.state ?? cur.state), gstin.slice(0, 2) || cur.state_code, gstin, String(p.dlNo ?? cur.dl_no), String(p.dlExpiry ?? cur.dl_expiry), opening, cur.id]
+        [String(p.name ?? cur.name).trim(), String(p.mobile ?? cur.mobile), stInfo.state, stInfo.stateCode, gstin, String(p.dlNo ?? cur.dl_no), String(p.dlExpiry ?? cur.dl_expiry), opening, cur.id]
       );
       const newBal = await recalcPartySql(client, cur.id);
 
@@ -1742,7 +1756,7 @@ erpRouter.post('/notifications/read-all', requireAuth, async (req, res, next) =>
   }
 });
 
-// GET /api/v1/reports — Sales, Purchase & GST HSN Summary Reports (Read-Only allowed for Admin/SuperAdmin)
+// GET /api/v1/reports — SQL KPI Aggregates + Query-Param Paginated GST Registers
 erpRouter.get('/reports', requireAuth, async (req, res, next) => {
   try {
     if (req.user.role !== 'SUPERADMIN' && req.user.role !== 'ADMIN' && !hasPerm(req.user, 'view_reports')) {
@@ -1750,20 +1764,48 @@ erpRouter.get('/reports', requireAuth, async (req, res, next) => {
     }
     const from = String(req.query.from || '2000-01-01');
     const to = String(req.query.to || '2099-12-31');
-    const [salesRes, purRes, hsnRes] = await Promise.all([
+    const { page, limit, offset } = parsePageParams(req.query, 12);
+    const isAll = req.query.export === 'all' || !req.query.page;
+    const rowLimit = isAll ? 250 : limit;
+    const rowOffset = isAll ? 0 : offset;
+
+    const [salesSumRes, purSumRes, salesCntRes, purCntRes, hsnCntRes, salesRes, purRes, hsnRes] = await Promise.all([
+      query(
+        `SELECT COUNT(*)::int AS cnt, COALESCE(SUM(subtotal), 0)::numeric AS taxable,
+                COALESCE(SUM(total_gst), 0)::numeric AS gst, COALESCE(SUM(total), 0)::numeric AS total
+         FROM sales_invoices WHERE status <> 'REVERSED' AND date >= $1 AND date <= $2`,
+        [from, to]
+      ),
+      query(
+        `SELECT COUNT(*)::int AS cnt, COALESCE(SUM(subtotal), 0)::numeric AS taxable,
+                COALESCE(SUM(total_gst), 0)::numeric AS gst, COALESCE(SUM(total), 0)::numeric AS total
+         FROM purchases WHERE date >= $1 AND date <= $2`,
+        [from, to]
+      ),
+      query('SELECT COUNT(*)::int AS c FROM sales_invoices WHERE date >= $1 AND date <= $2', [from, to]),
+      query('SELECT COUNT(*)::int AS c FROM purchases WHERE date >= $1 AND date <= $2', [from, to]),
+      query(
+        `SELECT COUNT(*)::int AS c FROM (
+           SELECT s.hsn, s.gst_rate FROM sales_invoice_items s
+           JOIN sales_invoices i ON i.id = s.invoice_id
+           WHERE i.status = 'POSTED' AND i.date >= $1 AND i.date <= $2
+           GROUP BY s.hsn, s.gst_rate
+         ) t`,
+        [from, to]
+      ),
       query(
         `SELECT id, date, party_name, gst_type, subtotal, total_gst, total, paid, status
          FROM sales_invoices
          WHERE date >= $1 AND date <= $2
-         ORDER BY date DESC, id DESC`,
-        [from, to]
+         ORDER BY date DESC, id DESC LIMIT $3 OFFSET $4`,
+        [from, to, rowLimit, rowOffset]
       ),
       query(
         `SELECT id, date, supplier_name, supplier_inv_no, gst_type, subtotal, total_gst, total, paid
          FROM purchases
          WHERE date >= $1 AND date <= $2
-         ORDER BY date DESC, id DESC`,
-        [from, to]
+         ORDER BY date DESC, id DESC LIMIT $3 OFFSET $4`,
+        [from, to, rowLimit, rowOffset]
       ),
       query(
         `SELECT s.hsn, s.gst_rate::numeric AS gst_rate,
@@ -1777,14 +1819,38 @@ erpRouter.get('/reports', requireAuth, async (req, res, next) => {
          JOIN sales_invoices i ON i.id = s.invoice_id
          WHERE i.status = 'POSTED' AND i.date >= $1 AND i.date <= $2
          GROUP BY s.hsn, s.gst_rate
-         ORDER BY s.gst_rate ASC, s.hsn ASC`,
-        [from, to]
+         ORDER BY s.gst_rate ASC, s.hsn ASC
+         LIMIT $3 OFFSET $4`,
+        [from, to, rowLimit, rowOffset]
       )
     ]);
+
+    const sSum = salesSumRes.rows[0] || {};
+    const pSum = purSumRes.rows[0] || {};
+    const salesTotalCount = Number(salesCntRes.rows[0]?.c || 0);
+    const purTotalCount = Number(purCntRes.rows[0]?.c || 0);
+    const hsnTotalCount = Number(hsnCntRes.rows[0]?.c || 0);
 
     res.json({
       from,
       to,
+      summary: {
+        salesCount: Number(sSum.cnt || 0),
+        salesTaxable: round2(Number(sSum.taxable || 0)),
+        salesGst: round2(Number(sSum.gst || 0)),
+        salesTotal: round2(Number(sSum.total || 0)),
+        salesTotalRows: salesTotalCount,
+        purCount: Number(pSum.cnt || 0),
+        purTaxable: round2(Number(pSum.taxable || 0)),
+        purGst: round2(Number(pSum.gst || 0)),
+        purTotal: round2(Number(pSum.total || 0)),
+        hsnTotalRows: hsnTotalCount
+      },
+      pagination: {
+        sales: buildPagination(page, rowLimit, salesTotalCount),
+        purchase: buildPagination(page, rowLimit, purTotalCount),
+        gst: buildPagination(page, rowLimit, hsnTotalCount)
+      },
       salesRows: salesRes.rows.map(r => ({
         ...r,
         subtotal: Number(r.subtotal),
@@ -1815,11 +1881,38 @@ erpRouter.get('/reports', requireAuth, async (req, res, next) => {
   }
 });
 
-// GET /api/v1/superadmin/oversight — Exclusive Stealth Activity Log (Excludes Login/Logout, SuperAdmin ONLY)
+// GET /api/v1/superadmin/oversight — Server-Filtered & Paginated Stealth Activity Logs (SuperAdmin ONLY)
 erpRouter.get('/superadmin/oversight', requireAuth, requireRole('SUPERADMIN'), async (req, res, next) => {
   try {
-    const [logsRes, summaryRes] = await Promise.all([
-      query("SELECT * FROM audit_logs WHERE action_type NOT IN ('USER_LOGIN', 'USER_LOGOUT') ORDER BY created_at DESC LIMIT 300"),
+    const { page, limit, offset, search } = parsePageParams(req.query, 15);
+    const roleFilter = String(req.query.role || 'ALL').toUpperCase();
+    const sevFilter = String(req.query.severity || 'ALL').toUpperCase();
+
+    const where = ["action_type NOT IN ('USER_LOGIN', 'USER_LOGOUT')"];
+    const params = [];
+    if (roleFilter !== 'ALL') {
+      params.push(roleFilter);
+      where.push(`actor_role = $${params.length}`);
+    }
+    if (sevFilter === 'SENSITIVE') {
+      where.push("severity IN ('WARN', 'CRITICAL')");
+    } else if (sevFilter !== 'ALL') {
+      params.push(sevFilter);
+      where.push(`severity = $${params.length}`);
+    }
+    if (search) {
+      params.push(`%${search.toLowerCase()}%`);
+      const pIdx = params.length;
+      where.push(`(LOWER(actor_name) LIKE $${pIdx} OR LOWER(action_type) LIKE $${pIdx} OR LOWER(before_state) LIKE $${pIdx} OR LOWER(after_state) LIKE $${pIdx})`);
+    }
+    const sqlWhere = where.join(' AND ');
+
+    const [cntRes, logsRes, summaryRes] = await Promise.all([
+      query(`SELECT COUNT(*)::int AS c FROM audit_logs WHERE ${sqlWhere}`, params),
+      query(
+        `SELECT * FROM audit_logs WHERE ${sqlWhere} ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limit, offset]
+      ),
       query(
         `SELECT actor_id, actor_name, actor_role, COUNT(*)::int AS total_actions,
                 COUNT(*) FILTER (WHERE severity IN ('WARN', 'CRITICAL'))::int AS sensitive_edits
@@ -1829,7 +1922,11 @@ erpRouter.get('/superadmin/oversight', requireAuth, requireRole('SUPERADMIN'), a
          ORDER BY sensitive_edits DESC, total_actions DESC`
       )
     ]);
-    res.json({ logs: logsRes.rows, actorSummary: summaryRes.rows });
+    res.json({
+      logs: logsRes.rows,
+      actorSummary: summaryRes.rows,
+      pagination: buildPagination(page, limit, cntRes.rows[0]?.c || 0)
+    });
   } catch (err) {
     next(err);
   }

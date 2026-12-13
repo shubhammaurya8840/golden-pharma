@@ -8,6 +8,7 @@ export default function ClosingsControlPage({
   activeShop,
   user,
   initialSubTab,
+  onQueryChange,
   onSubmitDayClosing,
   onResolveClosingMismatch,
   onReviewCancelRequest,
@@ -32,19 +33,22 @@ export default function ClosingsControlPage({
     }
   }, [initialSubTab, canSeeApprovalsTab]);
 
+  const cs = db.closingSummary;
   const shopClosings = db.day_closings.filter(c => c.shop_id === activeShop.shop_id);
-  const pendingPriorClosing = shopClosings.find(
-    c => c.business_date < today && (c.status === 'PENDING' || c.status === 'MISMATCHED')
-  );
-  const todayClosing = shopClosings.find(c => c.business_date === today);
-  const targetClosing = pendingPriorClosing || todayClosing;
+  const pendingPriorClosing = cs
+    ? (cs.targetClosing && cs.targetClosing.business_date < today && (cs.targetClosing.status === 'PENDING' || cs.targetClosing.status === 'MISMATCHED') ? cs.targetClosing : null)
+    : shopClosings.find(c => c.business_date < today && (c.status === 'PENDING' || c.status === 'MISMATCHED'));
+  const todayClosing = cs
+    ? (cs.targetClosing && cs.targetClosing.business_date === today ? cs.targetClosing : null)
+    : shopClosings.find(c => c.business_date === today);
+  const targetClosing = cs ? cs.targetClosing : (pendingPriorClosing || todayClosing);
 
   const todaySales = db.sales_invoices.filter(
     i => i.shop_id === activeShop.shop_id && i.status === 'POSTED' && i.date === today
   );
-  const todayBilledTotal = round2(todaySales.reduce((s, i) => s + Number(i.total || 0), 0));
-  const todayPaidAtBilling = round2(todaySales.reduce((s, i) => s + Number(i.paid || 0), 0));
-  const todayCreditSales = round2(Math.max(0, todayBilledTotal - todayPaidAtBilling));
+  const todaySalesCount = cs ? cs.todaySalesCount : todaySales.length;
+  const todayBilledTotal = cs ? cs.todayBilledTotal : round2(todaySales.reduce((s, i) => s + Number(i.total || 0), 0));
+  const todayCreditSales = cs ? cs.todayCreditSales : round2(Math.max(0, todayBilledTotal - round2(todaySales.reduce((s, i) => s + Number(i.paid || 0), 0))));
 
   // Once EOD for today is reconciled/approved, clear previously settled Cash/UPI from active drawer counters
   const isTodayReconciled = todayClosing?.status === 'RECONCILED' && !pendingPriorClosing;
@@ -52,25 +56,29 @@ export default function ClosingsControlPage({
     ? new Date(todayClosing.updated_at).getTime()
     : 0;
 
-  const todayCashSys = db.party_ledger
-    .filter(l => (
-      l.shop_id === activeShop.shop_id &&
-      l.date === today &&
-      l.mode === 'Cash' &&
-      (!cutoffTime || (l.created_at && new Date(l.created_at).getTime() > cutoffTime))
-    ))
-    .reduce((s, l) => s + l.credit - l.debit, 0);
-  const todayUpiSys = db.party_ledger
-    .filter(l => (
-      l.shop_id === activeShop.shop_id &&
-      l.date === today &&
-      l.mode === 'UPI' &&
-      (!cutoffTime || (l.created_at && new Date(l.created_at).getTime() > cutoffTime))
-    ))
-    .reduce((s, l) => s + l.credit - l.debit, 0);
+  const todayCashSys = cs
+    ? cs.expectedCash
+    : db.party_ledger
+        .filter(l => (
+          l.shop_id === activeShop.shop_id &&
+          l.date === today &&
+          l.mode === 'Cash' &&
+          (!cutoffTime || (l.created_at && new Date(l.created_at).getTime() > cutoffTime))
+        ))
+        .reduce((s, l) => s + l.credit - l.debit, 0);
+  const todayUpiSys = cs
+    ? cs.expectedUpi
+    : db.party_ledger
+        .filter(l => (
+          l.shop_id === activeShop.shop_id &&
+          l.date === today &&
+          l.mode === 'UPI' &&
+          (!cutoffTime || (l.created_at && new Date(l.created_at).getTime() > cutoffTime))
+        ))
+        .reduce((s, l) => s + l.credit - l.debit, 0);
 
-  const expectedCash = pendingPriorClosing ? pendingPriorClosing.expected_cash : Math.max(0, round2(todayCashSys));
-  const expectedUpi = pendingPriorClosing ? pendingPriorClosing.expected_upi : Math.max(0, round2(todayUpiSys));
+  const expectedCash = cs ? cs.expectedCash : (pendingPriorClosing ? pendingPriorClosing.expected_cash : Math.max(0, round2(todayCashSys)));
+  const expectedUpi = cs ? cs.expectedUpi : (pendingPriorClosing ? pendingPriorClosing.expected_upi : Math.max(0, round2(todayUpiSys)));
 
   const [actualCash, setActualCash] = useState(expectedCash);
   const [actualUpi, setActualUpi] = useState(expectedUpi);
@@ -93,16 +101,29 @@ export default function ClosingsControlPage({
 
   const shopCancelReqs = db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id);
   const shopQuarantine = db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id);
-  const pendingQuarantine = shopQuarantine.filter(q => q.status === 'QUARANTINE');
-  const reviewClosings = db.day_closings.filter(
-    c => c.shop_id === activeShop.shop_id && (c.status === 'PENDING' || c.status === 'MISMATCHED')
-  );
-  const pendingCancelsCount = shopCancelReqs.filter(c => c.status === 'PENDING').length;
-  const totalPendingApprovals = pendingCancelsCount + pendingQuarantine.length + reviewClosings.length;
+  const pendingQuarantine = cs
+    ? shopQuarantine.filter(q => q.status === 'QUARANTINE')
+    : shopQuarantine.filter(q => q.status === 'QUARANTINE');
+  const pendingQuarantineBadge = cs ? cs.pendingQuarantineCount : pendingQuarantine.length;
+  const reviewClosings = cs
+    ? (cs.reviewClosings || [])
+    : db.day_closings.filter(c => c.shop_id === activeShop.shop_id && (c.status === 'PENDING' || c.status === 'MISMATCHED'));
+  const pendingCancelsCount = cs ? cs.pendingCancelsCount : shopCancelReqs.filter(c => c.status === 'PENDING').length;
+  const totalPendingApprovals = cs ? cs.pendingApprovalsTotal : (pendingCancelsCount + pendingQuarantine.length + reviewClosings.length);
 
-  const closingsPg = usePagination(shopClosings, 10);
-  const cancelPg = usePagination(shopCancelReqs, 10);
-  const qrnPg = usePagination(shopQuarantine, 10);
+  const clientClosingsPg = usePagination(shopClosings, 10);
+  const clientCancelPg = usePagination(shopCancelReqs, 10);
+  const clientQrnPg = usePagination(shopQuarantine, 10);
+  const srvMode = Boolean(onQueryChange && db.pagination?.closings);
+  const closingsPg = srvMode
+    ? { page: db.pagination.closings.page, totalPages: db.pagination.closings.totalPages, totalItems: db.pagination.closings.totalItems, pageSize: db.pagination.closings.limit, pageItems: shopClosings, setPage: p => onQueryChange({ subTab, page: p, limit: db.pagination.closings.limit }) }
+    : clientClosingsPg;
+  const cancelPg = srvMode && db.pagination.cancels
+    ? { page: db.pagination.cancels.page, totalPages: db.pagination.cancels.totalPages, totalItems: db.pagination.cancels.totalItems, pageSize: db.pagination.cancels.limit, pageItems: shopCancelReqs, setPage: p => onQueryChange({ subTab, page: p, limit: db.pagination.cancels.limit }) }
+    : clientCancelPg;
+  const qrnPg = srvMode && db.pagination.quarantine
+    ? { page: db.pagination.quarantine.page, totalPages: db.pagination.quarantine.totalPages, totalItems: db.pagination.quarantine.totalItems, pageSize: db.pagination.quarantine.limit, pageItems: shopQuarantine, setPage: p => onQueryChange({ subTab, page: p, limit: db.pagination.quarantine.limit }) }
+    : clientQrnPg;
 
   function fmtMoney(n) {
     return `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -112,11 +133,11 @@ export default function ClosingsControlPage({
     if (!onOpenDoc || !docId) return;
     if (String(docType).toLowerCase().includes('purchase')) {
       const pur = db.purchases.find(p => p.id === docId);
-      if (pur) onOpenDoc({ ...pur, docType: 'PURCHASE' });
+      onOpenDoc(pur ? { ...pur, docType: 'PURCHASE' } : { id: docId, docType: 'PURCHASE' });
       return;
     }
     const inv = db.sales_invoices.find(i => i.id === docId);
-    if (inv) onOpenDoc({ ...inv, docType: 'SALE' });
+    onOpenDoc(inv ? { ...inv, docType: 'SALE' } : { id: docId, docType: 'SALE' });
   }
 
   function handleClosingSubmit(e) {
@@ -144,11 +165,25 @@ export default function ClosingsControlPage({
   return (
     <div className="container stack-md">
       <div className="seg-group" style={{ alignSelf: 'flex-start' }}>
-        <button type="button" className={`seg-btn ${subTab === 'closing' ? 'active' : ''}`} onClick={() => setSubTab('closing')}>
+        <button
+          type="button"
+          className={`seg-btn ${subTab === 'closing' ? 'active' : ''}`}
+          onClick={() => {
+            setSubTab('closing');
+            if (onQueryChange) onQueryChange({ subTab: 'closing', page: 1, limit: 10 });
+          }}
+        >
           Day-End Tally
         </button>
         {canSeeApprovalsTab && (
-          <button type="button" className={`seg-btn ${subTab === 'approvals' ? 'active' : ''}`} onClick={() => setSubTab('approvals')}>
+          <button
+            type="button"
+            className={`seg-btn ${subTab === 'approvals' ? 'active' : ''}`}
+            onClick={() => {
+              setSubTab('approvals');
+              if (onQueryChange) onQueryChange({ subTab: 'approvals', page: 1, limit: 10 });
+            }}
+          >
             Approvals ({totalPendingApprovals})
           </button>
         )}
@@ -169,7 +204,7 @@ export default function ClosingsControlPage({
                 </p>
               </div>
               <span className="badge badge--neutral num">
-                {todaySales.length} Bill{todaySales.length === 1 ? '' : 's'} Today · Billed {fmtINR(todayBilledTotal)}
+                {todaySalesCount} Bill{todaySalesCount === 1 ? '' : 's'} Today · Billed {fmtINR(todayBilledTotal)}
               </span>
             </div>
 

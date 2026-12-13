@@ -9,6 +9,8 @@ export default function PartiesKhataPage({
   db,
   user,
   initialFilter = 'all',
+  onQueryChange,
+  onFetchPartyDetail,
   onOpenAddParty,
   onOpenEditParty,
   onOpenPayment,
@@ -23,8 +25,10 @@ export default function PartiesKhataPage({
   const [filter, setFilter] = useState(initialFilter || 'all'); // 'all' | 'Customer' | 'Supplier' | 'overdue'
   const [search, setSearch] = useState('');
   const [drawerPartyId, setDrawerPartyId] = useState(null);
+  const [drawerDetail, setDrawerDetail] = useState(null);
   const [drawerTab, setDrawerTab] = useState('medicines'); // 'medicines' | 'bills' | 'payments' | 'khata'
   const drawerPrintRef = useRef(null);
+  const searchTimerRef = useRef(null);
   const today = getTodayStr();
 
   useEffect(() => {
@@ -89,17 +93,32 @@ export default function PartiesKhataPage({
     };
   }
 
-  const filteredParties = db.parties.filter(p => {
-    const q = search.trim().toLowerCase();
-    if (filter === 'Customer' && p.type !== 'Customer') return false;
-    if (filter === 'Supplier' && p.type !== 'Supplier') return false;
-    if (filter === 'overdue' && !pendingReminderInvoices.some(i => i.party_id === p.id)) return false;
-    return !q || p.name.toLowerCase().includes(q) || p.mobile.includes(q) || p.gstin.toLowerCase().includes(q);
-  });
-  const partiesPg = usePagination(filteredParties, 12);
+  const srvMode = Boolean(onQueryChange && db.pagination?.parties);
+  const filteredParties = srvMode
+    ? db.parties
+    : db.parties.filter(p => {
+        const q = search.trim().toLowerCase();
+        if (filter === 'Customer' && p.type !== 'Customer') return false;
+        if (filter === 'Supplier' && p.type !== 'Supplier') return false;
+        if (filter === 'overdue' && !pendingReminderInvoices.some(i => i.party_id === p.id)) return false;
+        return !q || p.name.toLowerCase().includes(q) || p.mobile.includes(q) || p.gstin.toLowerCase().includes(q);
+      });
+  const clientPartiesPg = usePagination(filteredParties, 12);
+  const partiesPg = srvMode
+    ? {
+        page: db.pagination.parties.page,
+        totalPages: db.pagination.parties.totalPages,
+        totalItems: db.pagination.parties.totalItems,
+        pageSize: db.pagination.parties.limit,
+        pageItems: filteredParties,
+        setPage: p => onQueryChange({ filter, search, page: p, limit: db.pagination.parties.limit })
+      }
+    : clientPartiesPg;
 
-  const drawerParty = db.parties.find(p => p.id === drawerPartyId);
-  const drawerStats = drawerParty ? getPartyStats(drawerParty) : null;
+  const drawerParty = drawerDetail?.party || db.parties.find(p => p.id === drawerPartyId);
+  const drawerStats = drawerDetail?.stats
+    ? { ...drawerDetail.stats, totalBilledOrBought: drawerDetail.stats.totalBilled }
+    : (drawerParty ? getPartyStats(drawerParty) : null);
   const drawerPayRows = drawerStats
     ? drawerStats.ledgerEntries
         .filter(l => l.mode || l.ref_doc.startsWith('PAY-') || l.ref_doc.includes('/RCPT') || l.ref_doc.includes('/PAY'))
@@ -124,6 +143,18 @@ export default function PartiesKhataPage({
   const drawerKhataPg = usePagination(drawerKhataRows, 10);
 
   function buildMedicineBreakdown(party, stats) {
+    if (stats?.medicineBreakdown) {
+      return stats.medicineBreakdown.map(m => ({
+        name: m.name,
+        med: null,
+        batches: new Set(m.batches || []),
+        baseQty: m.strips * 10,
+        strips: m.strips,
+        freeStrips: m.freeStrips || 0,
+        totalAmount: m.amount,
+        billCount: 1
+      }));
+    }
     const map = new Map();
     if (stats.isCust) {
       stats.docs.forEach(inv => {
@@ -190,30 +221,63 @@ export default function PartiesKhataPage({
     await onSendOverdueReminder(inv.id);
   }
 
-  function openPartyDrawer(partyId) {
+  async function openPartyDrawer(partyId) {
     setDrawerPartyId(partyId);
+    setDrawerDetail(null);
     setDrawerTab('medicines');
     drawerPayPg.setPage(1);
     drawerKhataPg.setPage(1);
+    if (onFetchPartyDetail) {
+      try {
+        const res = await onFetchPartyDetail(partyId);
+        setDrawerDetail(res);
+      } catch (_) {}
+    }
   }
+
+  function applyFilter(nextFilter) {
+    setFilter(nextFilter);
+    if (onQueryChange) {
+      onQueryChange({ filter: nextFilter, search, page: 1, limit: 12 });
+    } else {
+      clientPartiesPg.setPage(1);
+    }
+  }
+
+  function handleSearchChange(val) {
+    setSearch(val);
+    if (!onQueryChange) {
+      clientPartiesPg.setPage(1);
+      return;
+    }
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = setTimeout(() => {
+      onQueryChange({ filter, search: val, page: 1, limit: 12 });
+    }, 250);
+  }
+
+  const allTabCnt = db.partyCounts ? db.partyCounts.all : db.parties.length;
+  const custTabCnt = db.partyCounts ? db.partyCounts.Customer : db.parties.filter(p => p.type === 'Customer').length;
+  const supTabCnt = db.partyCounts ? db.partyCounts.Supplier : db.parties.filter(p => p.type === 'Supplier').length;
+  const ovTabCnt = db.partyCounts ? db.partyCounts.overduePending : overdueInvoices.filter(i => !i.reminder_sent_at).length;
 
   return (
     <div className="container stack-md">
       <div className="toolbar">
         <div className="pill-group">
-          <button type="button" className={`pill-btn ${filter === 'all' ? 'active' : ''}`} onClick={() => { setFilter('all'); partiesPg.setPage(1); }}>
-            All Parties ({db.parties.length})
+          <button type="button" className={`pill-btn ${filter === 'all' ? 'active' : ''}`} onClick={() => applyFilter('all')}>
+            All Parties ({allTabCnt})
           </button>
-          <button type="button" className={`pill-btn ${filter === 'Customer' ? 'active' : ''}`} onClick={() => { setFilter('Customer'); partiesPg.setPage(1); }}>
-            Customers ({db.parties.filter(p => p.type === 'Customer').length})
+          <button type="button" className={`pill-btn ${filter === 'Customer' ? 'active' : ''}`} onClick={() => applyFilter('Customer')}>
+            Customers ({custTabCnt})
           </button>
           {canSeeSuppliers && (
-            <button type="button" className={`pill-btn ${filter === 'Supplier' ? 'active' : ''}`} onClick={() => { setFilter('Supplier'); partiesPg.setPage(1); }}>
-              Suppliers ({db.parties.filter(p => p.type === 'Supplier').length})
+            <button type="button" className={`pill-btn ${filter === 'Supplier' ? 'active' : ''}`} onClick={() => applyFilter('Supplier')}>
+              Suppliers ({supTabCnt})
             </button>
           )}
-          <button type="button" className={`pill-btn ${filter === 'overdue' ? 'active' : ''}`} onClick={() => { setFilter('overdue'); partiesPg.setPage(1); }}>
-            15-Day Overdue ({overdueInvoices.filter(i => !i.reminder_sent_at).length})
+          <button type="button" className={`pill-btn ${filter === 'overdue' ? 'active' : ''}`} onClick={() => applyFilter('overdue')}>
+            15-Day Overdue ({ovTabCnt})
           </button>
         </div>
 
@@ -224,7 +288,7 @@ export default function PartiesKhataPage({
             style={{ flex: '1 1 180px', maxWidth: 240 }}
             placeholder="Search party, mobile, GSTIN..."
             value={search}
-            onChange={e => { setSearch(e.target.value); partiesPg.setPage(1); }}
+            onChange={e => handleSearchChange(e.target.value)}
           />
           {!isSuper && (
             <button
@@ -262,8 +326,22 @@ export default function PartiesKhataPage({
               ) : (
                 partiesPg.pageItems.map(p => {
                   const dlExp = isDLExpired(p.dlExpiry);
-                  const st = getPartyStats(p);
-                  const partyOverdue = pendingReminderInvoices.find(i => i.party_id === p.id) || overdueInvoices.find(i => i.party_id === p.id);
+                  const srvStat = db.partyStatsById?.[p.id];
+                  const st = srvStat
+                    ? {
+                        isCust: p.type === 'Customer',
+                        docCount: srvStat.docCount,
+                        totalStrips: srvStat.totalStrips,
+                        totalFreeStrips: srvStat.totalFreeStrips,
+                        totalPaidOrRec: srvStat.totalPaidOrRec
+                      }
+                    : (() => {
+                        const s = getPartyStats(p);
+                        return { ...s, docCount: s.docs.length };
+                      })();
+                  const partyOverdue = srvMode
+                    ? db.partyOverdueById?.[p.id]
+                    : (pendingReminderInvoices.find(i => i.party_id === p.id) || overdueInvoices.find(i => i.party_id === p.id));
                   return (
                     <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => openPartyDrawer(p.id)}>
                       <td data-label="Party">
@@ -275,7 +353,7 @@ export default function PartiesKhataPage({
                         <div className="cell-sub">{p.type} · {p.mobile}</div>
                       </td>
                       <td data-label="Activity" className="num">
-                        <div className="cell-title">{st.docs.length} {st.isCust ? 'Bills' : 'Purchases'}</div>
+                        <div className="cell-title">{st.docCount} {st.isCust ? 'Bills' : 'Purchases'}</div>
                         <div className="cell-sub">
                           {st.totalStrips} Str{st.totalFreeStrips > 0 ? ` (+${st.totalFreeStrips}F)` : ''}
                         </div>

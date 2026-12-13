@@ -25,6 +25,7 @@ export default function SalesBillPage({
   pendingLockReason,
   onNavigate,
   onSaveSale,
+  onQueryChange,
   onOpenAddCustomer,
   onOpenRenewDL,
   onOpenDoc,
@@ -45,20 +46,46 @@ export default function SalesBillPage({
   const [receivedNow, setReceivedNow] = useState(0);
   const [payMode, setPayMode] = useState('UPI');
   const searchRef = useRef(null);
+  const histSearchTimerRef = useRef(null);
 
+  const srvMode = Boolean(onQueryChange && db.pagination?.sales);
   const histQ = histSearch.trim().toLowerCase();
   const filteredHistory = useMemo(
     () =>
-      shopInvoices.filter(
-        inv =>
-          !histQ ||
-          inv.id.toLowerCase().includes(histQ) ||
-          inv.party_name.toLowerCase().includes(histQ) ||
-          inv.items.some(it => it.medicine_name.toLowerCase().includes(histQ) || it.batch_no.toLowerCase().includes(histQ))
-      ),
-    [shopInvoices, histQ]
+      srvMode
+        ? shopInvoices
+        : shopInvoices.filter(
+            inv =>
+              !histQ ||
+              inv.id.toLowerCase().includes(histQ) ||
+              inv.party_name.toLowerCase().includes(histQ) ||
+              inv.items.some(it => it.medicine_name.toLowerCase().includes(histQ) || it.batch_no.toLowerCase().includes(histQ))
+          ),
+    [srvMode, shopInvoices, histQ]
   );
-  const histPg = usePagination(filteredHistory, 10);
+  const clientHistPg = usePagination(filteredHistory, 10);
+  const histPg = srvMode
+    ? {
+        page: db.pagination.sales.page,
+        totalPages: db.pagination.sales.totalPages,
+        totalItems: db.pagination.sales.totalItems,
+        pageSize: db.pagination.sales.limit,
+        pageItems: filteredHistory,
+        setPage: p => onQueryChange({ search: histSearch, page: p, limit: db.pagination.sales.limit })
+      }
+    : clientHistPg;
+
+  function handleHistSearch(val) {
+    setHistSearch(val);
+    if (!onQueryChange) {
+      clientHistPg.setPage(1);
+      return;
+    }
+    if (histSearchTimerRef.current) clearTimeout(histSearchTimerRef.current);
+    histSearchTimerRef.current = setTimeout(() => {
+      onQueryChange({ search: val, page: 1, limit: 10 });
+    }, 250);
+  }
 
   const selectedCustomer = customers.find(c => c.id === partyId) || customers[0];
   const dlExpired = selectedCustomer ? isDLExpired(selectedCustomer.dlExpiry) : true;
@@ -283,7 +310,7 @@ export default function SalesBillPage({
             New Sales Bill
           </button>
           <button type="button" className={`seg-btn ${subTab === 'history' ? 'active' : ''}`} onClick={() => setSubTab('history')}>
-            Sales History ({shopInvoices.length})
+            Sales History ({histPg.totalItems})
           </button>
         </div>
       </div>
@@ -298,7 +325,7 @@ export default function SalesBillPage({
               style={{ maxWidth: 260 }}
               placeholder="Search bill #, customer, medicine..."
               value={histSearch}
-              onChange={e => { setHistSearch(e.target.value); histPg.setPage(1); }}
+              onChange={e => handleHistSearch(e.target.value)}
             />
           </div>
           <div className="table-wrap">

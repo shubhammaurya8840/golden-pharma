@@ -22,6 +22,8 @@ export default function InventoryPage({
   initialView,
   onClearExpired,
   onInspectQuarantine,
+  onQueryChange,
+  onFetchMedicineDetail,
   onOpenAddMedicine,
   onOpenEditMedicine,
   onOpenAddStock
@@ -34,16 +36,26 @@ export default function InventoryPage({
   const [filter, setFilter] = useState('all'); // 'all' | 'low' | 'near' | 'expired'
   const [search, setSearch] = useState('');
   const [inspectMed, setInspectMed] = useState(null);
+  const [inspectDetail, setInspectDetail] = useState(null);
   const [selectedBatchId, setSelectedBatchId] = useState(null);
   const stockPrintRef = useRef(null);
   const medPrintRef = useRef(null);
+  const searchTimerRef = useRef(null);
 
-  function openInspect(med, batchId = null) {
+  async function openInspect(med, batchId = null) {
     setInspectMed(med);
     setSelectedBatchId(batchId);
+    setInspectDetail(null);
+    if (onFetchMedicineDetail && med?.id) {
+      try {
+        const res = await onFetchMedicineDetail(med.id);
+        setInspectDetail(res);
+      } catch (_) {}
+    }
   }
   function closeInspect() {
     setInspectMed(null);
+    setInspectDetail(null);
     setSelectedBatchId(null);
   }
 
@@ -51,6 +63,7 @@ export default function InventoryPage({
     if (initialView) setView(initialView);
   }, [initialView]);
 
+  const srvMode = Boolean(onQueryChange && db.pagination);
   const shopBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id);
   const shopQuarantine = db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id);
   const shopLedger = db.stock_ledger.filter(s => s.shop_id === activeShop.shop_id);
@@ -71,39 +84,95 @@ export default function InventoryPage({
     .filter(Boolean)
     .filter(r => r.totalBase > 0);
 
-  const filteredBatches = rows.filter(r => {
-    const q = search.trim().toLowerCase();
-    const ok = !q ||
-      r.med.name.toLowerCase().includes(q) ||
-      r.med.rack_id.toLowerCase().includes(q) ||
-      r.b.batch_no.toLowerCase().includes(q) ||
-      (r.med.barcode && r.med.barcode.toLowerCase().includes(q));
-    if (!ok) return false;
-    if (filter === 'low') return r.isLow;
-    if (filter === 'near') return r.st.code === 'NEAR';
-    if (filter === 'expired') return r.st.code === 'EXPIRED';
-    return true;
-  });
+  const filteredBatches = srvMode
+    ? rows
+    : rows.filter(r => {
+        const q = search.trim().toLowerCase();
+        const ok = !q ||
+          r.med.name.toLowerCase().includes(q) ||
+          r.med.rack_id.toLowerCase().includes(q) ||
+          r.b.batch_no.toLowerCase().includes(q) ||
+          (r.med.barcode && r.med.barcode.toLowerCase().includes(q));
+        if (!ok) return false;
+        if (filter === 'low') return r.isLow;
+        if (filter === 'near') return r.st.code === 'NEAR';
+        if (filter === 'expired') return r.st.code === 'EXPIRED';
+        return true;
+      });
 
-  const batchesPg = usePagination(filteredBatches, 12);
-  const masterPg = usePagination(db.medicines, 12);
-  const qrnPg = usePagination(shopQuarantine, 10);
-  const ledgerPg = usePagination(shopLedger, 12);
+  const clientBatchesPg = usePagination(filteredBatches, 12);
+  const clientMasterPg = usePagination(db.medicines, 12);
+  const clientQrnPg = usePagination(shopQuarantine, 10);
+  const clientLedgerPg = usePagination(shopLedger, 12);
+
+  function wrapSrvPg(srvKey, items, clientPg, subTabName) {
+    const srv = db.pagination?.[srvKey];
+    if (!srvMode || !srv) return clientPg;
+    return {
+      page: srv.page,
+      totalPages: srv.totalPages,
+      totalItems: srv.totalItems,
+      pageSize: srv.limit,
+      pageItems: items,
+      setPage: p => onQueryChange({ subTab: subTabName, page: p, limit: srv.limit })
+    };
+  }
+
+  const batchesPg = wrapSrvPg('inventory_batches', filteredBatches, clientBatchesPg, 'batches');
+  const masterPg = wrapSrvPg('inventory_master', db.medicines, clientMasterPg, 'master');
+  const qrnPg = wrapSrvPg('inventory_quarantine', shopQuarantine, clientQrnPg, 'quarantine');
+  const ledgerPg = wrapSrvPg('inventory_ledger', shopLedger, clientLedgerPg, 'ledger');
+
+  function switchInvTab(nextView) {
+    setView(nextView);
+    setSearch('');
+    if (onQueryChange) {
+      onQueryChange({
+        subTab: nextView,
+        filter: nextView === 'batches' ? filter : 'all',
+        search: '',
+        page: 1,
+        limit: nextView === 'quarantine' ? 10 : 12
+      });
+    }
+  }
+
+  function handleSearchChange(val, targetTab) {
+    setSearch(val);
+    if (!onQueryChange) {
+      clientBatchesPg.setPage(1);
+      return;
+    }
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = setTimeout(() => {
+      onQueryChange({
+        subTab: targetTab,
+        filter: targetTab === 'batches' ? filter : 'all',
+        search: val,
+        page: 1,
+        limit: 12
+      });
+    }, 250);
+  }
+
+  const batchTabCount = db.invCounts ? db.invCounts.batches : rows.length;
+  const masterTabCount = db.invCounts ? db.invCounts.master : db.medicines.length;
+  const qrnTabCount = db.invCounts ? db.invCounts.quarantinePending : shopQuarantine.filter(q => q.status === 'QUARANTINE').length;
 
   return (
     <div className="container stack-md">
       <div className="toolbar">
         <div className="seg-group">
-          <button type="button" className={`seg-btn ${view === 'batches' ? 'active' : ''}`} onClick={() => setView('batches')}>
-            Batch Stock ({rows.length})
+          <button type="button" className={`seg-btn ${view === 'batches' ? 'active' : ''}`} onClick={() => switchInvTab('batches')}>
+            Batch Stock ({batchTabCount})
           </button>
-          <button type="button" className={`seg-btn ${view === 'master' ? 'active' : ''}`} onClick={() => setView('master')}>
-            Medicines ({db.medicines.length})
+          <button type="button" className={`seg-btn ${view === 'master' ? 'active' : ''}`} onClick={() => switchInvTab('master')}>
+            Medicines ({masterTabCount})
           </button>
-          <button type="button" className={`seg-btn ${view === 'quarantine' ? 'active' : ''}`} onClick={() => setView('quarantine')}>
-            Quarantine ({shopQuarantine.filter(q => q.status === 'QUARANTINE').length})
+          <button type="button" className={`seg-btn ${view === 'quarantine' ? 'active' : ''}`} onClick={() => switchInvTab('quarantine')}>
+            Quarantine ({qrnTabCount})
           </button>
-          <button type="button" className={`seg-btn ${view === 'ledger' ? 'active' : ''}`} onClick={() => setView('ledger')}>
+          <button type="button" className={`seg-btn ${view === 'ledger' ? 'active' : ''}`} onClick={() => switchInvTab('ledger')}>
             Stock Ledger
           </button>
         </div>
@@ -131,12 +200,24 @@ export default function InventoryPage({
           <div className="toolbar">
             <div className="pill-group">
               {[
-                ['all', `All (${rows.length})`],
-                ['low', `Low Stock (${rows.filter(r => r.isLow).length})`],
-                ['near', `Near Expiry 60d (${rows.filter(r => r.st.code === 'NEAR').length})`],
-                ['expired', `Expired (${rows.filter(r => r.st.code === 'EXPIRED').length})`]
+                ['all', 'All Batches'],
+                ['low', 'Low Stock'],
+                ['near', 'Near Expiry 60d'],
+                ['expired', 'Expired']
               ].map(([id, lbl]) => (
-                <button key={id} type="button" className={`pill-btn ${filter === id ? 'active' : ''}`} onClick={() => { setFilter(id); batchesPg.setPage(1); }}>
+                <button
+                  key={id}
+                  type="button"
+                  className={`pill-btn ${filter === id ? 'active' : ''}`}
+                  onClick={() => {
+                    setFilter(id);
+                    if (onQueryChange) {
+                      onQueryChange({ subTab: 'batches', filter: id, search, page: 1, limit: 12 });
+                    } else {
+                      clientBatchesPg.setPage(1);
+                    }
+                  }}
+                >
                   {lbl}
                 </button>
               ))}
@@ -147,7 +228,7 @@ export default function InventoryPage({
                 className="input input--sm"
                 placeholder="Search medicine, batch, rack..."
                 value={search}
-                onChange={e => { setSearch(e.target.value); batchesPg.setPage(1); }}
+                onChange={e => handleSearchChange(e.target.value, 'batches')}
               />
             </div>
           </div>
@@ -247,6 +328,17 @@ export default function InventoryPage({
 
       {view === 'master' && (
         <div className="glass-panel">
+          <div className="panel-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <h2 className="panel-title">Medicine Master ({masterTabCount})</h2>
+            <input
+              type="text"
+              className="input input--sm"
+              style={{ flex: '1 1 200px', maxWidth: 260 }}
+              placeholder="Search name, brand, rack..."
+              value={search}
+              onChange={e => handleSearchChange(e.target.value, 'master')}
+            />
+          </div>
           <div className="table-wrap">
             <table className="tbl">
               <thead>
@@ -431,8 +523,16 @@ export default function InventoryPage({
 
       {view === 'ledger' && (
         <div className="glass-panel">
-          <div className="panel-head">
+          <div className="panel-head" style={{ flexWrap: 'wrap', gap: 8 }}>
             <h2 className="panel-title">Stock Movement Ledger ({activeShop.shop_id})</h2>
+            <input
+              type="text"
+              className="input input--sm"
+              style={{ flex: '1 1 200px', maxWidth: 260 }}
+              placeholder="Search medicine, batch, ref..."
+              value={search}
+              onChange={e => handleSearchChange(e.target.value, 'ledger')}
+            />
           </div>
           <div className="table-wrap">
             <table className="tbl">
@@ -487,10 +587,10 @@ export default function InventoryPage({
 
       {/* Medicine 360° Stock & History Modal */}
       {inspectMed && (() => {
-        const med = db.medicines.find(x => x.id === inspectMed.id) || inspectMed;
+        const med = inspectDetail?.medicine || db.medicines.find(x => x.id === inspectMed.id) || inspectMed;
         const tps = Math.max(1, Number(med.tabs_per_strip) || 1);
         const tpc = tabsPerCarton(med);
-        const medBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id && b.medicine_id === med.id);
+        const medBatches = inspectDetail?.batches || db.batches.filter(b => b.shop_id === activeShop.shop_id && b.medicine_id === med.id);
         const activeSelectedBatch = medBatches.find(b => b.id === selectedBatchId) || null;
         const displayPtr = activeSelectedBatch
           ? round2((Number(activeSelectedBatch.pts_per_base) || 0) * tps)
@@ -502,60 +602,78 @@ export default function InventoryPage({
           .filter(b => getExpiryStatus(b.expiry_date).code !== 'EXPIRED')
           .reduce((s, b) => s + getBatchTotalBase(b, med), 0);
 
-        const purchaseHistory = [];
+        let purchaseHistory = [];
         let totalPurStrips = 0;
         let totalPurAmount = 0;
-        db.purchases
-          .filter(p => p.shop_id === activeShop.shop_id)
-          .forEach(p => {
-            (p.items || []).forEach(it => {
-              if (it.medicine_id === med.id || it.medicine_name === med.name) {
-                const strQty = (it.received_strips || 0) + (it.free_strips || 0);
-                totalPurStrips += strQty;
-                totalPurAmount += it.amount || 0;
-                purchaseHistory.push({
-                  date: p.date,
-                  id: p.id,
-                  supplier: p.supplier_name,
-                  batch_no: it.batch_no,
-                  rec: it.received_strips || 0,
-                  free: it.free_strips || 0,
-                  rate: it.rate_per_strip || 0,
-                  amount: it.amount || 0
-                });
-              }
-            });
+        if (inspectDetail?.purchaseHistory) {
+          purchaseHistory = inspectDetail.purchaseHistory;
+          purchaseHistory.forEach(r => {
+            totalPurStrips += (r.rec || 0) + (r.free || 0);
+            totalPurAmount += r.amount || 0;
           });
+        } else {
+          db.purchases
+            .filter(p => p.shop_id === activeShop.shop_id)
+            .forEach(p => {
+              (p.items || []).forEach(it => {
+                if (it.medicine_id === med.id || it.medicine_name === med.name) {
+                  const strQty = (it.received_strips || 0) + (it.free_strips || 0);
+                  totalPurStrips += strQty;
+                  totalPurAmount += it.amount || 0;
+                  purchaseHistory.push({
+                    date: p.date,
+                    id: p.id,
+                    supplier: p.supplier_name,
+                    batch_no: it.batch_no,
+                    rec: it.received_strips || 0,
+                    free: it.free_strips || 0,
+                    rate: it.rate_per_strip || 0,
+                    amount: it.amount || 0
+                  });
+                }
+              });
+            });
+        }
 
-        const salesHistory = [];
+        let salesHistory = [];
         let totalSoldBase = 0;
         let totalSoldAmount = 0;
-        db.sales_invoices
-          .filter(inv => inv.shop_id === activeShop.shop_id && inv.status !== 'REVERSED')
-          .forEach(inv => {
-            (inv.items || []).forEach(it => {
-              if (it.medicine_id === med.id || it.medicine_name === med.name) {
-                totalSoldBase += it.base_qty || 0;
-                totalSoldAmount += it.amount || 0;
-                salesHistory.push({
-                  date: inv.date,
-                  id: inv.id,
-                  customer: inv.party_name,
-                  batch_no: it.batch_no,
-                  base_qty: it.base_qty || 0,
-                  rate_per_base: it.rate_per_base || 0,
-                  amount: it.amount || 0
-                });
-              }
-            });
+        if (inspectDetail?.salesHistory) {
+          salesHistory = inspectDetail.salesHistory;
+          salesHistory.forEach(r => {
+            totalSoldBase += r.base_qty || 0;
+            totalSoldAmount += r.amount || 0;
           });
+        } else {
+          db.sales_invoices
+            .filter(inv => inv.shop_id === activeShop.shop_id && inv.status !== 'REVERSED')
+            .forEach(inv => {
+              (inv.items || []).forEach(it => {
+                if (it.medicine_id === med.id || it.medicine_name === med.name) {
+                  totalSoldBase += it.base_qty || 0;
+                  totalSoldAmount += it.amount || 0;
+                  salesHistory.push({
+                    date: inv.date,
+                    id: inv.id,
+                    customer: inv.party_name,
+                    batch_no: it.batch_no,
+                    base_qty: it.base_qty || 0,
+                    rate_per_base: it.rate_per_base || 0,
+                    amount: it.amount || 0
+                  });
+                }
+              });
+            });
+        }
 
         const medBatchIds = new Set(medBatches.map(b => b.id));
-        const allMedLedger = db.stock_ledger
+        const allMedLedger = inspectDetail?.recentLedger || db.stock_ledger
           .filter(l => l.shop_id === activeShop.shop_id && (medBatchIds.has(l.batch_id) || l.medicine_name === med.name));
-        const directInBase = allMedLedger
-          .filter(l => (l.ref_doc === 'DIRECT-STOCK' || l.ref_doc === 'BATCH-STOCK' || String(l.ref_doc).startsWith('OPENING')) && Number(l.qty_in_base) > 0)
-          .reduce((s, l) => s + Number(l.qty_in_base || 0), 0);
+        const directInBase = inspectDetail?.directInBase !== undefined
+          ? inspectDetail.directInBase
+          : allMedLedger
+              .filter(l => (l.ref_doc === 'DIRECT-STOCK' || l.ref_doc === 'BATCH-STOCK' || String(l.ref_doc).startsWith('OPENING')) && Number(l.qty_in_base) > 0)
+              .reduce((s, l) => s + Number(l.qty_in_base || 0), 0);
         const directInStrips = round2(directInBase / Math.max(1, med.tabs_per_strip));
         const totalInStrips = round2(totalPurStrips + directInStrips);
         const validStrips = toStrips(validBaseStock, med);

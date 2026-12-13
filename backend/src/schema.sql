@@ -13,6 +13,13 @@ CREATE TABLE IF NOT EXISTS shops (
   phone TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS states (
+  code TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  state_type TEXT NOT NULL DEFAULT 'State',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE
+);
+
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   username TEXT NOT NULL UNIQUE,
@@ -371,3 +378,22 @@ DROP TRIGGER IF EXISTS trg_stock_ledger_immutable ON stock_ledger;
 CREATE TRIGGER trg_stock_ledger_immutable
   BEFORE UPDATE OR DELETE ON stock_ledger
   FOR EACH ROW EXECUTE FUNCTION prevent_immutable_mutation();
+
+-- Query performance indexes for high-volume scaling
+CREATE INDEX IF NOT EXISTS idx_medicines_active ON medicines (is_active, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_batches_shop_exp ON batches (shop_id, expiry_date ASC);
+CREATE INDEX IF NOT EXISTS idx_batches_med ON batches (medicine_id, shop_id);
+CREATE INDEX IF NOT EXISTS idx_parties_scope_type ON parties (shop_id, panel_scope, type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sales_shop_date ON sales_invoices (shop_id, status, date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sales_items_inv ON sales_invoice_items (invoice_id);
+CREATE INDEX IF NOT EXISTS idx_sales_items_med ON sales_invoice_items (medicine_id);
+CREATE INDEX IF NOT EXISTS idx_purchases_shop_date ON purchases (shop_id, date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_purchase_items_pur ON purchase_items (purchase_id);
+CREATE INDEX IF NOT EXISTS idx_purchase_items_med ON purchase_items (medicine_id);
+CREATE INDEX IF NOT EXISTS idx_stock_ledger_shop ON stock_ledger (shop_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_stock_ledger_batch ON stock_ledger (batch_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_party_ledger_shop_mode ON party_ledger (shop_id, date, mode, created_at);
+CREATE INDEX IF NOT EXISTS idx_party_ledger_party ON party_ledger (party_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_day_closings_shop_date ON day_closings (shop_id, business_date DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (created_at DESC);

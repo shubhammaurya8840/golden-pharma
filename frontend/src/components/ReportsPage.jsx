@@ -13,14 +13,17 @@ export default function ReportsPage({ activeShop, user, onToast }) {
   const [from, setFrom] = useState(addDays(today, -30));
   const [to, setTo] = useState(today);
   const [tab, setTab] = useState('sales'); // 'sales' | 'purchase' | 'gst'
-  const [report, setReport] = useState({ salesRows: [], purchaseRows: [], hsnSummary: [] });
+  const [page, setPage] = useState(1);
+  const [report, setReport] = useState({ salesRows: [], purchaseRows: [], hsnSummary: [], summary: null, pagination: null });
   const [loading, setLoading] = useState(false);
   const printRef = useRef(null);
 
-  async function loadReports() {
+  async function loadReports(targetPage = page) {
     setLoading(true);
     try {
-      const data = await apiRequest(`/reports?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+      const data = await apiRequest(
+        `/reports?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&tab=${encodeURIComponent(tab)}&page=${targetPage}&limit=12`
+      );
       setReport(data);
     } catch (err) {
       onToast(err.message, 'err');
@@ -30,47 +33,72 @@ export default function ReportsPage({ activeShop, user, onToast }) {
   }
 
   useEffect(() => {
-    loadReports();
-  }, [from, to]);
+    loadReports(page);
+  }, [from, to, tab, page]);
 
+  async function handlePrintReport() {
+    try {
+      if ((report.pagination?.[tab]?.totalPages || 1) > 1) {
+        const fullData = await apiRequest(
+          `/reports?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&export=all`
+        );
+        setReport(fullData);
+        setTimeout(() => printElementNode(printRef.current), 60);
+      } else {
+        printElementNode(printRef.current);
+      }
+    } catch (err) {
+      onToast(err.message, 'err');
+    }
+  }
+
+  const sum = report.summary;
   const postedSales = report.salesRows.filter(r => r.status !== 'REVERSED');
-  const salesTotal = postedSales.reduce((s, r) => s + r.total, 0);
-  const salesTaxable = postedSales.reduce((s, r) => s + r.subtotal, 0);
-  const salesGst = postedSales.reduce((s, r) => s + r.total_gst, 0);
+  const salesTotal = sum ? sum.salesTotal : postedSales.reduce((s, r) => s + r.total, 0);
+  const salesTaxable = sum ? sum.salesTaxable : postedSales.reduce((s, r) => s + r.subtotal, 0);
+  const salesGst = sum ? sum.salesGst : postedSales.reduce((s, r) => s + r.total_gst, 0);
+  const salesCountSum = sum ? sum.salesCount : postedSales.length;
 
-  const purTotal = report.purchaseRows.reduce((s, r) => s + r.total, 0);
-  const purTaxable = report.purchaseRows.reduce((s, r) => s + r.subtotal, 0);
-  const purGst = report.purchaseRows.reduce((s, r) => s + r.total_gst, 0);
+  const purTotal = sum ? sum.purTotal : report.purchaseRows.reduce((s, r) => s + r.total, 0);
+  const purTaxable = sum ? sum.purTaxable : report.purchaseRows.reduce((s, r) => s + r.subtotal, 0);
+  const purGst = sum ? sum.purGst : report.purchaseRows.reduce((s, r) => s + r.total_gst, 0);
+  const purCountSum = sum ? sum.purCount : report.purchaseRows.length;
 
-  const salesPg = usePagination(report.salesRows || [], 12);
-  const purPg = usePagination(report.purchaseRows || [], 12);
-  const hsnPg = usePagination(report.hsnSummary || [], 12);
+  const clientSalesPg = usePagination(report.salesRows || [], 12);
+  const clientPurPg = usePagination(report.purchaseRows || [], 12);
+  const clientHsnPg = usePagination(report.hsnSummary || [], 12);
+  const wrapPg = (srv, rows, clientPg) =>
+    srv ? { page: srv.page, totalPages: srv.totalPages, totalItems: srv.totalItems, pageSize: srv.limit, pageItems: rows, setPage } : clientPg;
+
+  const salesPg = wrapPg(report.pagination?.sales, report.salesRows || [], clientSalesPg);
+  const purPg = wrapPg(report.pagination?.purchase, report.purchaseRows || [], clientPurPg);
+  const hsnPg = wrapPg(report.pagination?.gst, report.hsnSummary || [], clientHsnPg);
 
   return (
     <div className="container stack-md">
       <div className="toolbar">
         <div className="seg-group">
-          <button type="button" className={`seg-btn ${tab === 'sales' ? 'active' : ''}`} onClick={() => setTab('sales')}>
-            Sales Register ({report.salesRows.length})
+          <button type="button" className={`seg-btn ${tab === 'sales' ? 'active' : ''}`} onClick={() => { setTab('sales'); setPage(1); }}>
+            Sales Register ({salesPg.totalItems})
           </button>
-          <button type="button" className={`seg-btn ${tab === 'purchase' ? 'active' : ''}`} onClick={() => setTab('purchase')}>
-            Purchase Register ({report.purchaseRows.length})
+          <button type="button" className={`seg-btn ${tab === 'purchase' ? 'active' : ''}`} onClick={() => { setTab('purchase'); setPage(1); }}>
+            Purchase Register ({purPg.totalItems})
           </button>
-          <button type="button" className={`seg-btn ${tab === 'gst' ? 'active' : ''}`} onClick={() => setTab('gst')}>
-            GST / HSN Summary ({report.hsnSummary.length})
+          <button type="button" className={`seg-btn ${tab === 'gst' ? 'active' : ''}`} onClick={() => { setTab('gst'); setPage(1); }}>
+            GST / HSN Summary ({hsnPg.totalItems})
           </button>
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <input type="date" className="input input--sm" style={{ width: 135 }} value={from} onChange={e => setFrom(e.target.value)} />
+          <input type="date" className="input input--sm" style={{ width: 135 }} value={from} onChange={e => { setFrom(e.target.value); setPage(1); }} />
           <span className="muted" style={{ fontSize: 12 }}>to</span>
-          <input type="date" className="input input--sm" style={{ width: 135 }} value={to} onChange={e => setTo(e.target.value)} />
+          <input type="date" className="input input--sm" style={{ width: 135 }} value={to} onChange={e => { setTo(e.target.value); setPage(1); }} />
           <button
             type="button"
             className="btn btn-glass btn--sm"
             disabled={!canPrintReport}
             title={canPrintReport ? 'Print GST report' : 'View only — report export permission disabled'}
-            onClick={() => printElementNode(printRef.current)}
+            onClick={handlePrintReport}
           >
             Print Report
           </button>
@@ -86,7 +114,7 @@ export default function ReportsPage({ activeShop, user, onToast }) {
         <div className="kpi-card">
           <div className="kpi-label">Output GST</div>
           <div className="kpi-val">{fmtINR(salesGst)}</div>
-          <div className="kpi-sub">{postedSales.length} invoices</div>
+          <div className="kpi-sub">{salesCountSum} invoices</div>
         </div>
         <div className="kpi-card">
           <div className="kpi-label">Total Purchases</div>
@@ -96,7 +124,7 @@ export default function ReportsPage({ activeShop, user, onToast }) {
         <div className="kpi-card">
           <div className="kpi-label">Input GST Credit</div>
           <div className="kpi-val text-ok">{fmtINR(purGst)}</div>
-          <div className="kpi-sub">{report.purchaseRows.length} purchase bills</div>
+          <div className="kpi-sub">{purCountSum} purchase bills</div>
         </div>
       </div>
 

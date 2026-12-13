@@ -9,6 +9,7 @@ export default function ReturnsAuditPage({
   user,
   onCreateSalesReturn,
   onCreateCancelRequest,
+  onQueryChange,
   onToast
 }) {
   const isSuper = user?.role === 'SUPERADMIN';
@@ -85,8 +86,15 @@ export default function ReturnsAuditPage({
       }));
   }, [db.sales_returns, activeShop.shop_id, qrnByReturnId]);
 
-  const retPg = usePagination(shopReturns, 10);
-  const cancelPg = usePagination(db.cancel_requests || [], 10);
+  const clientRetPg = usePagination(shopReturns, 10);
+  const clientCancelPg = usePagination(db.cancel_requests || [], 10);
+  const srvMode = Boolean(onQueryChange && db.pagination?.returns);
+  const retPg = srvMode
+    ? { page: db.pagination.returns.page, totalPages: db.pagination.returns.totalPages, totalItems: db.pagination.returns.totalItems, pageSize: db.pagination.returns.limit, pageItems: shopReturns, setPage: p => onQueryChange({ subTab, page: p, limit: db.pagination.returns.limit }) }
+    : clientRetPg;
+  const cancelPg = srvMode && db.pagination.cancels
+    ? { page: db.pagination.cancels.page, totalPages: db.pagination.cancels.totalPages, totalItems: db.pagination.cancels.totalItems, pageSize: db.pagination.cancels.limit, pageItems: db.cancel_requests || [], setPage: p => onQueryChange({ subTab, page: p, limit: db.pagination.cancels.limit }) }
+    : clientCancelPg;
 
   function submitReturn(e) {
     e.preventDefault();
@@ -133,10 +141,24 @@ export default function ReturnsAuditPage({
   return (
     <div className="container stack-md">
       <div className="seg-group" style={{ alignSelf: 'flex-start' }}>
-        <button type="button" className={`seg-btn ${subTab === 'returns' ? 'active' : ''}`} onClick={() => setSubTab('returns')}>
-          Sales Return ({shopReturns.length})
+        <button
+          type="button"
+          className={`seg-btn ${subTab === 'returns' ? 'active' : ''}`}
+          onClick={() => {
+            setSubTab('returns');
+            if (onQueryChange) onQueryChange({ subTab: 'returns', page: 1, limit: 10 });
+          }}
+        >
+          Sales Return ({retPg.totalItems})
         </button>
-        <button type="button" className={`seg-btn ${subTab === 'cancel' ? 'active' : ''}`} onClick={() => setSubTab('cancel')}>
+        <button
+          type="button"
+          className={`seg-btn ${subTab === 'cancel' ? 'active' : ''}`}
+          onClick={() => {
+            setSubTab('cancel');
+            if (onQueryChange) onQueryChange({ subTab: 'cancel', page: 1, limit: 10 });
+          }}
+        >
           Cancel Invoice
         </button>
       </div>

@@ -8,6 +8,7 @@ import {
   sanitizeBatchForUser,
   writeAuditAndNotify
 } from '../security.js';
+import { hasPerm } from '../permissions.js';
 import {
   deductBatchBaseTablets,
   getBatchTotalBase,
@@ -277,6 +278,77 @@ inventoryRouter.get('/batches', requireAuth, async (req, res, next) => {
       rows = rows.filter(b => getExpiryStatus(b.expiry_date).code !== 'EXPIRED' && (b.sealed_cartons > 0 || b.open_base_qty > 0));
     }
     res.json({ batches: rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/inventory/medicines/:id/detail — On-demand 360° medicine history (no bulk upfront load)
+inventoryRouter.get('/medicines/:id/detail', requireAuth, async (req, res, next) => {
+  try {
+    const user = req.user;
+    const medRes = await query('SELECT * FROM medicines WHERE id = $1', [req.params.id]);
+    const med = medRes.rows[0];
+    if (!med) return res.status(404).json({ error: 'Medicine not found.' });
+
+    const isSuper = user.role === 'SUPERADMIN';
+    const isAdminOrSuper = user.role === 'ADMIN' || isSuper;
+    const canSeePurchases = isSuper || isAdminOrSuper || hasPerm(user, 'create_purchase') || hasPerm(user, 'view_purchase_cost');
+
+    const [batchRes, purRes, saleRes, ledgerRes] = await Promise.all([
+      query("SELECT * FROM batches WHERE shop_id = 'SHOP-1' AND medicine_id = $1 ORDER BY expiry_date ASC", [med.id]),
+      canSeePurchases
+        ? query(
+            `SELECT p.date, p.id, p.supplier_name AS supplier, pi.batch_no,
+                    pi.received_strips AS rec, pi.free_strips AS free, pi.rate_per_strip AS rate, pi.amount
+             FROM purchase_items pi
+             JOIN purchases p ON p.id = pi.purchase_id
+             WHERE p.shop_id = 'SHOP-1' AND (pi.medicine_id = $1 OR pi.medicine_name = $2)
+             ORDER BY p.date DESC, p.created_at DESC LIMIT 50`,
+            [med.id, med.name]
+          )
+        : Promise.resolve({ rows: [] }),
+      query(
+        `SELECT i.date, i.id, i.party_name AS customer, si.batch_no,
+                si.base_qty, si.rate_per_base, si.amount
+         FROM sales_invoice_items si
+         JOIN sales_invoices i ON i.id = si.invoice_id
+         WHERE i.shop_id = 'SHOP-1' AND i.status <> 'REVERSED' AND (si.medicine_id = $1 OR si.medicine_name = $2)
+         ORDER BY i.date DESC, i.created_at DESC LIMIT 50`,
+        [med.id, med.name]
+      ),
+      query(
+        `SELECT sl.* FROM stock_ledger sl
+         WHERE sl.shop_id = 'SHOP-1'
+           AND (sl.medicine_name = $1 OR sl.batch_id IN (SELECT id FROM batches WHERE medicine_id = $2))
+         ORDER BY sl.created_at DESC LIMIT 25`,
+        [med.name, med.id]
+      )
+    ]);
+
+    const directSumRes = await query(
+      `SELECT COALESCE(SUM(sl.qty_in_base), 0)::int AS direct_base
+       FROM stock_ledger sl
+       WHERE sl.shop_id = 'SHOP-1'
+         AND (sl.medicine_name = $1 OR sl.batch_id IN (SELECT id FROM batches WHERE medicine_id = $2))
+         AND (sl.ref_doc IN ('DIRECT-STOCK', 'BATCH-STOCK') OR sl.ref_doc LIKE 'OPENING%')
+         AND sl.qty_in_base > 0`,
+      [med.name, med.id]
+    );
+
+    res.json({
+      medicine: {
+        ...med,
+        gst_rate: Number(med.gst_rate),
+        mrp_per_strip: Number(med.mrp_per_strip),
+        ptr_per_strip: Number(med.ptr_per_strip)
+      },
+      batches: batchRes.rows.map(b => sanitizeBatchForUser(b, user)),
+      purchaseHistory: purRes.rows.map(r => ({ ...r, rate: Number(r.rate), amount: Number(r.amount) })),
+      salesHistory: saleRes.rows.map(r => ({ ...r, rate_per_base: Number(r.rate_per_base), amount: Number(r.amount) })),
+      recentLedger: ledgerRes.rows,
+      directInBase: Number(directSumRes.rows[0]?.direct_base || 0)
+    });
   } catch (err) {
     next(err);
   }

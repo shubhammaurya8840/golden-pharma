@@ -19,56 +19,90 @@ export default function OverviewPage({
   const canSendReminder = !isSuper && (hasPerm(user, 'create_sales') || hasPerm(user, 'manage_parties'));
   const today = getTodayStr();
   const [histMode, setHistMode] = useState('sales'); // 'sales' | 'purchases'
+  const ov = db.overview;
   const shopBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id);
   const shopInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id && i.status !== 'REVERSED');
   const shopPurchases = db.purchases.filter(p => p.shop_id === activeShop.shop_id);
 
-  let totalSaleableStrips = 0;
-  let totalCostValue = 0;
-  const expiryAlerts = [];
+  let totalMedicines = ov ? ov.totalMedicines : db.medicines.length;
+  let totalSaleableStrips = ov ? ov.totalSaleableStrips : 0;
+  let totalCostValue = ov ? (ov.totalCostValue ?? 0) : 0;
+  let expiryAlerts = [];
+  let lowStockCount = ov ? ov.lowStockCount : 0;
+  let lowStockMeds = [];
 
-  shopBatches.forEach(b => {
-    const med = db.medicines.find(m => m.id === b.medicine_id);
-    if (!med) return;
-    const base = getBatchTotalBase(b, med);
-    const st = getExpiryStatus(b.expiry_date);
+  if (ov) {
+    expiryAlerts = (ov.expiryWatch || []).map(b => {
+      const medObj = {
+        id: b.medicine_id,
+        name: b.medicine_name,
+        rack_id: b.rack_id,
+        tabs_per_strip: b.tabs_per_strip,
+        strips_per_box: b.strips_per_box
+      };
+      return {
+        batch: b,
+        med: medObj,
+        strips: toStrips(getBatchTotalBase(b, medObj), medObj),
+        st: getExpiryStatus(b.expiry_date)
+      };
+    });
+  } else {
+    shopBatches.forEach(b => {
+      const med = db.medicines.find(m => m.id === b.medicine_id);
+      if (!med) return;
+      const base = getBatchTotalBase(b, med);
+      const st = getExpiryStatus(b.expiry_date);
 
-    if (base > 0 && (st.code === 'EXPIRED' || st.code === 'NEAR')) {
-      expiryAlerts.push({ batch: b, med, strips: toStrips(base, med), st });
-    }
-    if (st.code !== 'EXPIRED' && base > 0) {
-      totalSaleableStrips = round2(totalSaleableStrips + toStrips(base, med));
-      totalCostValue = round2(totalCostValue + base * (b.cost_per_base || 0));
-    }
-  });
+      if (base > 0 && (st.code === 'EXPIRED' || st.code === 'NEAR')) {
+        expiryAlerts.push({ batch: b, med, strips: toStrips(base, med), st });
+      }
+      if (st.code !== 'EXPIRED' && base > 0) {
+        totalSaleableStrips = round2(totalSaleableStrips + toStrips(base, med));
+        totalCostValue = round2(totalCostValue + base * (b.cost_per_base || 0));
+      }
+    });
 
-  const lowStockMeds = db.medicines.filter(med => {
-    const validBase = shopBatches
-      .filter(b => b.medicine_id === med.id && getExpiryStatus(b.expiry_date).code !== 'EXPIRED')
-      .reduce((s, b) => s + getBatchTotalBase(b, med), 0);
-    return validBase < med.min_base_qty;
-  });
+    lowStockMeds = db.medicines.filter(med => {
+      const validBase = shopBatches
+        .filter(b => b.medicine_id === med.id && getExpiryStatus(b.expiry_date).code !== 'EXPIRED')
+        .reduce((s, b) => s + getBatchTotalBase(b, med), 0);
+      return validBase < med.min_base_qty;
+    });
+    lowStockCount = lowStockMeds.length;
+  }
 
   const todaySales = shopInvoices.filter(i => i.date === today);
-  const todaySalesVal = todaySales.reduce((s, i) => s + i.total, 0);
+  const todaySalesCount = ov ? ov.todaySalesCount : todaySales.length;
+  const todaySalesVal = ov ? ov.todaySalesVal : todaySales.reduce((s, i) => s + i.total, 0);
 
-  const totalReceivable = db.parties
-    .filter(p => p.type === 'Customer' && p.currentBalance > 0)
-    .reduce((s, p) => s + p.currentBalance, 0);
-  const totalPayable = db.parties
-    .filter(p => p.type === 'Supplier' && p.currentBalance > 0)
-    .reduce((s, p) => s + p.currentBalance, 0);
+  const totalReceivable = ov
+    ? ov.totalReceivable
+    : db.parties.filter(p => p.type === 'Customer' && p.currentBalance > 0).reduce((s, p) => s + p.currentBalance, 0);
+  const totalPayable = ov
+    ? ov.totalPayable
+    : db.parties.filter(p => p.type === 'Supplier' && p.currentBalance > 0).reduce((s, p) => s + p.currentBalance, 0);
+  const expiredDlCount = ov
+    ? ov.expiredDlCount
+    : db.parties.filter(p => p.type === 'Customer' && isDLExpired(p.dlExpiry)).length;
 
   // Only un-reminded overdue invoices need action; disappears immediately once reminded!
-  const overdueInvoices = shopInvoices.filter(inv => {
-    const unpaid = inv.total - (inv.paid || 0);
-    return unpaid > 0 && daysUntil(inv.due_date) < 0 && !inv.reminder_sent_at;
-  });
+  const overdueInvoicesCount = ov
+    ? ov.overdueInvoicesCount
+    : shopInvoices.filter(inv => (inv.total - (inv.paid || 0)) > 0 && daysUntil(inv.due_date) < 0 && !inv.reminder_sent_at).length;
 
-  const pendingQuarantine = db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id && q.status === 'QUARANTINE');
-  const pendingCancels = db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING');
-  const mismatchClosings = db.day_closings.filter(c => c.shop_id === activeShop.shop_id && c.status === 'MISMATCHED');
-  const pendingEods = db.day_closings.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING');
+  const pendingQuarantineCount = ov
+    ? ov.pendingQuarantineCount
+    : db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id && q.status === 'QUARANTINE').length;
+  const pendingCancelsCount = ov
+    ? ov.pendingCancelsCount
+    : db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING').length;
+  const mismatchClosingsCount = ov
+    ? ov.mismatchClosingsCount
+    : db.day_closings.filter(c => c.shop_id === activeShop.shop_id && c.status === 'MISMATCHED').length;
+  const pendingEodsCount = ov
+    ? ov.pendingEodsCount
+    : db.day_closings.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING').length;
   const unreadReminderNotifs = (db.notifications || []).filter(
     n => n.type === 'REMINDER' && (!Array.isArray(n.read_by) || !n.read_by.includes(user.id))
   );
@@ -77,20 +111,20 @@ export default function OverviewPage({
   if (isDayEndLocked && !isSuper) {
     redFlags.push({ label: 'Day-End Lock Active', detail: pendingLockReason, action: () => onNavigate('closings', { subTab: 'closing' }), btn: 'Resolve Closing' });
   }
-  if (mismatchClosings.length > 0 && canApprove) {
-    redFlags.push({ label: 'Cash / UPI Mismatch', detail: `${mismatchClosings.length} day closing requires Admin review.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Review' });
+  if (mismatchClosingsCount > 0 && canApprove) {
+    redFlags.push({ label: 'Cash / UPI Mismatch', detail: `${mismatchClosingsCount} day closing requires Admin review.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Review' });
   }
-  if (pendingEods.length > 0 && canApprove) {
-    redFlags.push({ label: 'Day-End Approval Pending', detail: `${pendingEods.length} day closing tally awaiting your approval.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Review EOD' });
+  if (pendingEodsCount > 0 && canApprove) {
+    redFlags.push({ label: 'Day-End Approval Pending', detail: `${pendingEodsCount} day closing tally awaiting your approval.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Review EOD' });
   }
-  if (pendingCancels.length > 0 && canApprove) {
-    redFlags.push({ label: 'Cancel / Reversal Queue', detail: `${pendingCancels.length} pending request(s) awaiting Admin approval.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Approval Queue' });
+  if (pendingCancelsCount > 0 && canApprove) {
+    redFlags.push({ label: 'Cancel / Reversal Queue', detail: `${pendingCancelsCount} pending request(s) awaiting Admin approval.`, action: () => onNavigate('closings', { subTab: 'approvals' }), btn: 'Approval Queue' });
   }
-  if (pendingQuarantine.length > 0 && canApprove) {
-    redFlags.push({ label: 'Quarantine Stock', detail: `${pendingQuarantine.length} returned batch item(s) awaiting inspection.`, action: () => onNavigate('inventory', { subTab: 'quarantine' }), btn: 'Inspect' });
+  if (pendingQuarantineCount > 0 && canApprove) {
+    redFlags.push({ label: 'Quarantine Stock', detail: `${pendingQuarantineCount} returned batch item(s) awaiting inspection.`, action: () => onNavigate('inventory', { subTab: 'quarantine' }), btn: 'Inspect' });
   }
-  if (overdueInvoices.length > 0 && canSendReminder) {
-    redFlags.push({ label: '15-Day Payment Overdue', detail: `${overdueInvoices.length} customer invoice(s) past credit term.`, action: () => onNavigate('parties', { filter: 'overdue' }), btn: 'Send Reminder' });
+  if (overdueInvoicesCount > 0 && canSendReminder) {
+    redFlags.push({ label: '15-Day Payment Overdue', detail: `${overdueInvoicesCount} customer invoice(s) past credit term.`, action: () => onNavigate('parties', { filter: 'overdue' }), btn: 'Send Reminder' });
   }
   unreadReminderNotifs.forEach(n => {
     redFlags.push({
@@ -107,7 +141,7 @@ export default function OverviewPage({
       <div className="kpi-grid">
         <div className="kpi-card">
           <div className="kpi-label">Stock Available</div>
-          <div className="kpi-val">{db.medicines.length} <span style={{ fontSize: 12, fontWeight: 500 }} className="muted">Medicines</span></div>
+          <div className="kpi-val">{totalMedicines} <span style={{ fontSize: 12, fontWeight: 500 }} className="muted">Medicines</span></div>
           <div className="kpi-sub">
             {isAdmin
               ? `Total Cost: ${fmtINR(totalCostValue)}`
@@ -118,7 +152,7 @@ export default function OverviewPage({
         <div className="kpi-card">
           <div className="kpi-label">Today's Sales</div>
           <div className="kpi-val text-accent">{fmtINR(todaySalesVal)}</div>
-          <div className="kpi-sub date-nowrap">{todaySales.length} bill{todaySales.length === 1 ? '' : 's'} today ({fmtDate(today)})</div>
+          <div className="kpi-sub date-nowrap">{todaySalesCount} bill{todaySalesCount === 1 ? '' : 's'} today ({fmtDate(today)})</div>
         </div>
 
         <div className="kpi-card">
@@ -131,7 +165,7 @@ export default function OverviewPage({
           <div className="kpi-label">Stock &amp; Expiry Alerts</div>
           <div className="kpi-val text-danger">{expiryAlerts.length} <span style={{ fontSize: 12, fontWeight: 500 }} className="muted">Batches</span></div>
           <div className="kpi-sub">
-            {lowStockMeds.length} Low Stock · {db.parties.filter(p => p.type === 'Customer' && isDLExpired(p.dlExpiry)).length} Expired DL
+            {lowStockCount} Low Stock · {expiredDlCount} Expired DL
           </div>
         </div>
       </div>

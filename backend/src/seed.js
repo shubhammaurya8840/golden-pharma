@@ -4,11 +4,58 @@ import { defaultPermissionsForRole } from './permissions.js';
 import { createInitialDb, SHOPS } from './data/seedData.js';
 import { TODAY, addDays } from './utils/pharmaMath.js';
 
+const INDIAN_STATES = [
+  ['01', 'Jammu & Kashmir', 'Union Territory'],
+  ['02', 'Himachal Pradesh', 'State'],
+  ['03', 'Punjab', 'State'],
+  ['04', 'Chandigarh', 'Union Territory'],
+  ['05', 'Uttarakhand', 'State'],
+  ['06', 'Haryana', 'State'],
+  ['07', 'Delhi', 'Union Territory'],
+  ['08', 'Rajasthan', 'State'],
+  ['09', 'Uttar Pradesh', 'State'],
+  ['10', 'Bihar', 'State'],
+  ['11', 'Sikkim', 'State'],
+  ['12', 'Arunachal Pradesh', 'State'],
+  ['13', 'Nagaland', 'State'],
+  ['14', 'Manipur', 'State'],
+  ['15', 'Mizoram', 'State'],
+  ['16', 'Tripura', 'State'],
+  ['17', 'Meghalaya', 'State'],
+  ['18', 'Assam', 'State'],
+  ['19', 'West Bengal', 'State'],
+  ['20', 'Jharkhand', 'State'],
+  ['21', 'Odisha', 'State'],
+  ['22', 'Chhattisgarh', 'State'],
+  ['23', 'Madhya Pradesh', 'State'],
+  ['24', 'Gujarat', 'State'],
+  ['26', 'Dadra & Nagar Haveli and Daman & Diu', 'Union Territory'],
+  ['27', 'Maharashtra', 'State'],
+  ['29', 'Karnataka', 'State'],
+  ['30', 'Goa', 'State'],
+  ['31', 'Lakshadweep', 'Union Territory'],
+  ['32', 'Kerala', 'State'],
+  ['33', 'Tamil Nadu', 'State'],
+  ['34', 'Puducherry', 'Union Territory'],
+  ['35', 'Andaman & Nicobar Islands', 'Union Territory'],
+  ['36', 'Telangana', 'State'],
+  ['37', 'Andhra Pradesh', 'State'],
+  ['38', 'Ladakh', 'Union Territory']
+];
+
 let seedPromise = null;
 
 export async function ensureSeeded() {
   if (!seedPromise) {
     seedPromise = (async () => {
+      // Always ensure Indian States Master Table is seeded even on existing databases
+      for (const [code, name, stType] of INDIAN_STATES) {
+        await query(
+          `INSERT INTO states (code, name, state_type) VALUES ($1, $2, $3) ON CONFLICT (code) DO NOTHING`,
+          [code, name, stType]
+        );
+      }
+
       const check = await query('SELECT COUNT(*)::int AS c FROM shops');
       if (check.rows[0].c > 0) {
         const existingUsers = await query("SELECT id, role, permissions, password_enc FROM users");

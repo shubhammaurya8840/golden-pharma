@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { getTodayStr, addDays, daysUntil, fmtDate, fmtINR, round2 } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
 import PaginationBar, { usePagination } from './PaginationBar';
@@ -10,6 +10,7 @@ export default function PurchasePage({
   onSavePurchase,
   onReceivePendingPO,
   onAddMedicinesBatch,
+  onQueryChange,
   onOpenAddSupplier,
   onOpenAddMedicine,
   onOpenDoc,
@@ -34,16 +35,42 @@ export default function PurchasePage({
     'Dolo 650mg Tablet,DL-2612,' + addDays(today, 420) + ',100,80,8,20.50,12\nAzithral 500mg Tablet,AZ-2612,' + addDays(today, 400) + ',50,50,5,82.00,12'
   );
 
+  const searchTimerRef = useRef(null);
+  const srvMode = Boolean(onQueryChange && db.pagination?.purchases);
   const histQ = histSearch.trim().toLowerCase();
-  const filteredPurchases = shopPurchases.filter(p =>
-    !histQ ||
-    p.id.toLowerCase().includes(histQ) ||
-    p.supplier_inv_no.toLowerCase().includes(histQ) ||
-    p.supplier_name.toLowerCase().includes(histQ) ||
-    p.items.some(it => it.medicine_name.toLowerCase().includes(histQ) || it.batch_no.toLowerCase().includes(histQ))
-  );
-  const purPg = usePagination(filteredPurchases, 10);
+  const filteredPurchases = srvMode
+    ? shopPurchases
+    : shopPurchases.filter(p =>
+        !histQ ||
+        p.id.toLowerCase().includes(histQ) ||
+        p.supplier_inv_no.toLowerCase().includes(histQ) ||
+        p.supplier_name.toLowerCase().includes(histQ) ||
+        p.items.some(it => it.medicine_name.toLowerCase().includes(histQ) || it.batch_no.toLowerCase().includes(histQ))
+      );
+  const clientPurPg = usePagination(filteredPurchases, 10);
+  const purPg = srvMode
+    ? {
+        page: db.pagination.purchases.page,
+        totalPages: db.pagination.purchases.totalPages,
+        totalItems: db.pagination.purchases.totalItems,
+        pageSize: db.pagination.purchases.limit,
+        pageItems: filteredPurchases,
+        setPage: p => onQueryChange({ search: histSearch, page: p, limit: db.pagination.purchases.limit })
+      }
+    : clientPurPg;
   const poPg = usePagination(pendingPOs, 10);
+
+  function handleHistSearch(val) {
+    setHistSearch(val);
+    if (!onQueryChange) {
+      clientPurPg.setPage(1);
+      return;
+    }
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = setTimeout(() => {
+      onQueryChange({ search: val, page: 1, limit: 10 });
+    }, 250);
+  }
 
   const [rows, setRows] = useState([]);
 
@@ -268,7 +295,7 @@ export default function PurchasePage({
             Pending POs ({pendingPOs.length})
           </button>
           <button type="button" className={`seg-btn ${subTab === 'history' ? 'active' : ''}`} onClick={() => setSubTab('history')}>
-            Purchase History ({shopPurchases.length})
+            Purchase History ({purPg.totalItems})
           </button>
         </div>
 
@@ -297,7 +324,7 @@ export default function PurchasePage({
               style={{ maxWidth: 260 }}
               placeholder="Search bill #, supplier, medicine..."
               value={histSearch}
-              onChange={e => { setHistSearch(e.target.value); purPg.setPage(1); }}
+              onChange={e => handleHistSearch(e.target.value)}
             />
           </div>
           <div className="table-wrap">

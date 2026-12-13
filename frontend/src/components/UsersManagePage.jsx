@@ -3,7 +3,7 @@ import { apiRequest } from '../utils/api';
 import { PERMISSION_CATALOG, defaultPermissionsForRole, resolvePermissions } from '../utils/permissions';
 import PaginationBar, { usePagination } from './PaginationBar';
 
-export default function UsersManagePage({ db, user, onRefresh, onToast }) {
+export default function UsersManagePage({ db, user, onRefresh, onQueryChange, onToast }) {
   const isSuper = user.role === 'SUPERADMIN';
   const [showAdd, setShowAdd] = useState(false);
   const [name, setName] = useState('');
@@ -156,7 +156,18 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
   }
 
   const users = db.users || [];
-  const pg = usePagination(users, 10);
+  const clientPg = usePagination(users, 10);
+  const srvPg = db.pagination?.users;
+  const pg = srvPg && onQueryChange
+    ? {
+        page: srvPg.page,
+        totalPages: srvPg.totalPages,
+        totalItems: srvPg.totalItems,
+        pageSize: srvPg.limit,
+        pageItems: users,
+        setPage: p => onQueryChange({ page: p })
+      }
+    : clientPg;
 
   if (!isSuper) {
     return (
@@ -325,7 +336,6 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
                     <label className="label">Panel Scope</label>
                     <select className="select" value={panelScope} onChange={e => setPanelScope(e.target.value)}>
                       <option value="WHOLESALE">Wholesale Panel</option>
-                      <option value="RETAIL">Retail Shop Panel</option>
                     </select>
                   </div>
                 </div>
@@ -442,14 +452,13 @@ export default function UsersManagePage({ db, user, onRefresh, onToast }) {
                   <>
                     <div className="grid-2" style={{ alignItems: 'center' }}>
                       <div className="field" style={{ marginBottom: 0 }}>
-                        <label className="label">Panel Isolation</label>
+                        <label className="label">Panel Scope</label>
                         <select
                           className="select"
-                          value={editUser.panel_scope}
+                          value={editUser.panel_scope === 'RETAIL' ? 'WHOLESALE' : editUser.panel_scope}
                           onChange={e => setEditUser(prev => ({ ...prev, panel_scope: e.target.value }))}
                         >
                           <option value="WHOLESALE">Wholesale Panel</option>
-                          <option value="RETAIL">Retail Shop Panel</option>
                           <option value="ALL">All Panels</option>
                         </select>
                       </div>

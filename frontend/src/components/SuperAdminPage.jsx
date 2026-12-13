@@ -232,30 +232,35 @@ export default function SuperAdminPage({ db, onToast }) {
   const [actorSummary, setActorSummary] = useState([]);
   const [filterSeverity, setFilterSeverity] = useState('all'); // 'all' | 'sensitive'
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [srvPg, setSrvPg] = useState(null);
   const [inspectLog, setInspectLog] = useState(null);
 
   useEffect(() => {
-    apiRequest('/superadmin/oversight')
-      .then(data => {
-        if (Array.isArray(data.logs)) setLogs(data.logs);
-        if (Array.isArray(data.actorSummary)) setActorSummary(data.actorSummary);
-      })
-      .catch(err => onToast(err.message, 'err'));
-  }, []);
+    const timer = setTimeout(() => {
+      const qs = new URLSearchParams({
+        page: String(page),
+        limit: '15',
+        severity: filterSeverity === 'sensitive' ? 'SENSITIVE' : 'ALL'
+      });
+      if (search.trim()) qs.set('search', search.trim());
+      apiRequest(`/superadmin/oversight?${qs.toString()}`)
+        .then(data => {
+          if (Array.isArray(data.logs)) setLogs(data.logs);
+          if (Array.isArray(data.actorSummary)) setActorSummary(data.actorSummary);
+          if (data.pagination) setSrvPg(data.pagination);
+        })
+        .catch(err => onToast(err.message, 'err'));
+    }, search ? 200 : 0);
+    return () => clearTimeout(timer);
+  }, [page, filterSeverity, search]);
 
-  const filteredLogs = logs.filter(l => {
-    if (filterSeverity === 'sensitive' && l.severity === 'INFO') return false;
-    const q = search.trim().toLowerCase();
-    const readableAction = formatActionTitle(l.action_type).toLowerCase();
-    return !q ||
-      l.actor_name?.toLowerCase().includes(q) ||
-      readableAction.includes(q) ||
-      cleanLogText(l.before_state).toLowerCase().includes(q) ||
-      cleanLogText(l.after_state).toLowerCase().includes(q);
-  });
-
-  const logsPg = usePagination(filteredLogs, 12);
-  const sensitiveCount = logs.filter(l => l.severity !== 'INFO').length;
+  const clientLogsPg = usePagination(logs, 15);
+  const logsPg = srvPg
+    ? { page: srvPg.page, totalPages: srvPg.totalPages, totalItems: srvPg.totalItems, pageSize: srvPg.limit, pageItems: logs, setPage }
+    : clientLogsPg;
+  const totalActionsSum = actorSummary.reduce((s, a) => s + Number(a.total_actions || 0), 0) || logsPg.totalItems;
+  const sensitiveCount = actorSummary.reduce((s, a) => s + Number(a.sensitive_edits || 0), 0) || logs.filter(l => l.severity !== 'INFO').length;
   const usersList = db.users || [];
 
   return (
@@ -263,7 +268,7 @@ export default function SuperAdminPage({ db, onToast }) {
       <div className="kpi-grid">
         <div className="kpi-card">
           <div className="kpi-label">Total Recorded Activities</div>
-          <div className="kpi-val">{logs.length}</div>
+          <div className="kpi-val">{totalActionsSum}</div>
           <div className="kpi-sub">All business &amp; stock actions</div>
         </div>
         <div className="kpi-card">
@@ -272,14 +277,14 @@ export default function SuperAdminPage({ db, onToast }) {
           <div className="kpi-sub">Price, DL, Reversal &amp; EOD updates</div>
         </div>
         <div className="kpi-card">
-          <div className="kpi-label">Active Medicine Batches</div>
-          <div className="kpi-val text-accent">{(db.batches || []).length} Batches</div>
-          <div className="kpi-sub">Tracked across inventory</div>
+          <div className="kpi-label">Active Staff Tracked</div>
+          <div className="kpi-val text-accent">{actorSummary.length}</div>
+          <div className="kpi-sub">Across Wholesale operations</div>
         </div>
         <div className="kpi-card">
-          <div className="kpi-label">Staff Accounts</div>
-          <div className="kpi-val">{usersList.length}</div>
-          <div className="kpi-sub">Managed under Users panel</div>
+          <div className="kpi-label">Filter Scope</div>
+          <div className="kpi-val">{logsPg.totalItems}</div>
+          <div className="kpi-sub">{filterSeverity === 'sensitive' ? 'Sensitive Edits' : 'Matching Entries'}</div>
         </div>
       </div>
 
@@ -324,10 +329,10 @@ export default function SuperAdminPage({ db, onToast }) {
       <div className="glass-panel">
         <div className="panel-head">
           <div className="pill-group">
-            <button type="button" className={`pill-btn ${filterSeverity === 'all' ? 'active' : ''}`} onClick={() => { setFilterSeverity('all'); logsPg.setPage(1); }}>
-              All Activity ({logs.length})
+            <button type="button" className={`pill-btn ${filterSeverity === 'all' ? 'active' : ''}`} onClick={() => { setFilterSeverity('all'); setPage(1); }}>
+              All Activity ({totalActionsSum})
             </button>
-            <button type="button" className={`pill-btn ${filterSeverity === 'sensitive' ? 'active' : ''}`} onClick={() => { setFilterSeverity('sensitive'); logsPg.setPage(1); }}>
+            <button type="button" className={`pill-btn ${filterSeverity === 'sensitive' ? 'active' : ''}`} onClick={() => { setFilterSeverity('sensitive'); setPage(1); }}>
               Edits &amp; Alerts ({sensitiveCount})
             </button>
           </div>
@@ -337,7 +342,7 @@ export default function SuperAdminPage({ db, onToast }) {
             style={{ maxWidth: 250 }}
             placeholder="Search by staff or activity..."
             value={search}
-            onChange={e => { setSearch(e.target.value); logsPg.setPage(1); }}
+            onChange={e => { setSearch(e.target.value); setPage(1); }}
           />
         </div>
         <div className="table-wrap">

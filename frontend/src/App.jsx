@@ -21,6 +21,7 @@ const SESSION_KEY = 'golden_pharma_session_v2';
 function emptyDbState() {
   return {
     shop: SHOPS[0],
+    states: [],
     categories: [],
     medicines: [],
     batches: [],
@@ -38,7 +39,16 @@ function emptyDbState() {
     audit_logs: [],
     notifications: [],
     users: [],
-    counters: {}
+    counters: {},
+    overview: null,
+    closingSummary: null,
+    invCounts: null,
+    partyCounts: null,
+    partyStatsById: {},
+    partyOverdueById: {},
+    pagination: {},
+    dayEndLock: { locked: false, business_date: null, status: null },
+    unreadNotifCount: 0
   };
 }
 
@@ -73,7 +83,9 @@ export default function App() {
   const [user, setUser] = useState(loadSession);
   const [db, setDb] = useState(emptyDbState);
   const [loadingState, setLoadingState] = useState(Boolean(loadSession()));
+  const [booted, setBooted] = useState(false);
   const [tab, setTab] = useState('overview');
+  const [viewQuery, setViewQuery] = useState({ subTab: '', page: 1, limit: 12, search: '', filter: 'all' });
   const [invInitialView, setInvInitialView] = useState('batches');
   const [closingsInitialTab, setClosingsInitialTab] = useState('closing');
   const [partiesInitialFilter, setPartiesInitialFilter] = useState('all');
@@ -82,6 +94,12 @@ export default function App() {
   const [openDoc, setOpenDoc] = useState(null);
   const [notifOpen, setNotifOpen] = useState(false);
   const sessionEpochRef = React.useRef(0);
+  const mastersLoadedRef = React.useRef(false);
+  const latestStampRef = React.useRef('');
+  const activeTabRef = React.useRef('overview');
+  const activeQueryRef = React.useRef(viewQuery);
+  activeTabRef.current = tab;
+  activeQueryRef.current = viewQuery;
 
   // Modals: Medicine / Stock Batch / Party / Payment
   const [medModal, setMedModal] = useState(null);
@@ -97,13 +115,39 @@ export default function App() {
     }, 3400);
   }, []);
 
-  const refreshState = useCallback(async ({ silent = false } = {}) => {
+  const fetchViewState = useCallback(async (targetTab, qOpts = {}, { silent = false } = {}) => {
     const epoch = sessionEpochRef.current;
     if (!getAuthToken()) return;
     if (!silent) setLoadingState(true);
     try {
-      const data = await apiRequest('/state');
+      const needMasters = !mastersLoadedRef.current;
+      // Reports & SuperAdmin pages execute their own dedicated single paginated endpoint
+      const effectiveView = targetTab === 'reports' || targetTab === 'superadmin'
+        ? (needMasters ? 'user' : null)
+        : targetTab;
+
+      if (!effectiveView) {
+        setBooted(true);
+        if (!silent) setLoadingState(false);
+        return;
+      }
+
+      const qs = new URLSearchParams();
+      qs.set('view', effectiveView);
+      if (qOpts.subTab) qs.set('subTab', qOpts.subTab);
+      if (qOpts.page) qs.set('page', String(qOpts.page));
+      if (qOpts.limit) qs.set('limit', String(qOpts.limit));
+      if (qOpts.search) qs.set('search', qOpts.search);
+      if (qOpts.filter && qOpts.filter !== 'all') qs.set('filter', qOpts.filter);
+      if (needMasters) qs.set('masters', '1');
+
+      const data = await apiRequest(`/state?${qs.toString()}`);
       if (epoch !== sessionEpochRef.current || !getAuthToken()) return;
+
+      if (data.latestStamp) latestStampRef.current = data.latestStamp;
+      if (data.states && data.states.length > 0) mastersLoadedRef.current = true;
+      setBooted(true);
+
       if (data.user) {
         setUser(prev => {
           if (!prev || epoch !== sessionEpochRef.current) return null;
@@ -111,7 +155,12 @@ export default function App() {
           return { ...prev, ...data.user };
         });
       }
-      setDb(prev => ({ ...prev, ...data }));
+      setDb(prev => ({
+        ...prev,
+        ...data,
+        states: data.states || prev.states,
+        categories: data.categories || prev.categories
+      }));
     } catch (err) {
       if (epoch !== sessionEpochRef.current || !getAuthToken()) return;
       if (err.status === 401) {
@@ -126,6 +175,10 @@ export default function App() {
     }
   }, [toast]);
 
+  const refreshState = useCallback(async ({ silent = false } = {}) => {
+    return fetchViewState(activeTabRef.current, activeQueryRef.current, { silent });
+  }, [fetchViewState]);
+
   useEffect(() => {
     try {
       if (user) localStorage.setItem(SESSION_KEY, JSON.stringify(user));
@@ -135,26 +188,58 @@ export default function App() {
 
   useEffect(() => {
     if (!user?.id) return;
-    refreshState();
-    const timer = setInterval(() => {
-      refreshState({ silent: true });
-    }, 10000);
+    fetchViewState(tab, viewQuery, { silent: booted });
+  }, [user?.id, tab, viewQuery, fetchViewState]);
+
+  // Lightweight visibility-aware pulse every 45s (~200 bytes): reloads active tab ONLY if server changed
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    const timer = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (!getAuthToken()) return;
+      try {
+        const pulse = await apiRequest('/state?view=pulse');
+        if (pulse.user) {
+          setUser(prev => {
+            if (!prev) return null;
+            if (JSON.stringify(prev) === JSON.stringify({ ...prev, ...pulse.user })) return prev;
+            return { ...prev, ...pulse.user };
+          });
+        }
+        setDb(prev => ({
+          ...prev,
+          dayEndLock: pulse.dayEndLock || prev.dayEndLock,
+          unreadNotifCount: pulse.unreadNotifCount ?? prev.unreadNotifCount
+        }));
+        if (pulse.latestStamp && pulse.latestStamp !== latestStampRef.current) {
+          latestStampRef.current = pulse.latestStamp;
+          fetchViewState(activeTabRef.current, activeQueryRef.current, { silent: true });
+        }
+      } catch (_) {}
+    }, 45000);
     return () => clearInterval(timer);
-  }, [user?.id, refreshState]);
+  }, [user?.id, fetchViewState]);
 
   function handleLogin(u, token) {
     sessionEpochRef.current += 1;
+    mastersLoadedRef.current = false;
+    latestStampRef.current = '';
+    setBooted(false);
     setAuthToken(token);
     setUser(u);
     setTab('overview');
+    setViewQuery({ subTab: '', page: 1, limit: 12, search: '', filter: 'all' });
     toast(`Signed in as ${u.name} (${u.title})`, 'ok');
   }
 
   function handleSignOut() {
     sessionEpochRef.current += 1;
+    mastersLoadedRef.current = false;
+    latestStampRef.current = '';
     setAuthToken('');
     try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
     setLoadingState(false);
+    setBooted(false);
     setUser(null);
     setDb(emptyDbState());
     setNotifOpen(false);
@@ -167,16 +252,51 @@ export default function App() {
   }
 
   function navigateTo(nextTab, opts = {}) {
-    if (nextTab === 'inventory') setInvInitialView(opts.subTab || 'batches');
-    if (nextTab === 'closings') setClosingsInitialTab(opts.subTab || 'closing');
-    if (nextTab === 'parties') setPartiesInitialFilter(opts.filter || 'all');
+    const nextSub = opts.subTab || (nextTab === 'inventory' ? 'batches' : nextTab === 'closings' ? 'closing' : nextTab === 'returns' ? 'returns' : '');
+    const nextFilter = opts.filter || 'all';
+    if (nextTab === 'inventory') setInvInitialView(nextSub);
+    if (nextTab === 'closings') setClosingsInitialTab(nextSub);
+    if (nextTab === 'parties') setPartiesInitialFilter(nextFilter);
+    setViewQuery({
+      subTab: nextSub,
+      filter: nextFilter,
+      search: '',
+      page: 1,
+      limit: nextTab === 'inventory' || nextTab === 'parties' ? 12 : 10
+    });
     setTab(nextTab);
     setSidebarOpen(false);
   }
 
+  const updateViewQuery = useCallback(patch => {
+    setViewQuery(prev => ({ ...prev, ...patch }));
+  }, []);
+
+  async function handleOpenDoc(doc) {
+    if (!doc) return;
+    if (Array.isArray(doc.items) && doc.items.length > 0) {
+      setOpenDoc(doc);
+      return;
+    }
+    try {
+      const res = await apiRequest(`/documents/${encodeURIComponent(doc.docType || 'SALE')}/${encodeURIComponent(doc.id)}`);
+      setOpenDoc(res.doc);
+    } catch (err) {
+      toast(err.message || 'Could not load document.', 'err');
+    }
+  }
+
+  async function handleOpenNotifications() {
+    setNotifOpen(true);
+    try {
+      const res = await apiRequest('/notifications');
+      setDb(prev => ({ ...prev, notifications: res.notifications || [] }));
+    } catch (_) {}
+  }
+
   function openPaymentModal(pid = null) {
     const defaultParty = db.parties.find(x => x.id === pid) || db.parties[0];
-    if (!defaultParty) return toast('Add a Customer or Supplier party first.', 'err');
+    if (!defaultParty) return toast('Open Parties & Khata to select a Customer or Supplier first.', 'info');
     setPayModal({
       partyId: defaultParty.id,
       direction: defaultParty.type === 'Customer' ? 'receive' : 'pay',
@@ -210,21 +330,24 @@ export default function App() {
   const currentTab = visibleNav.some(n => n.id === tab) ? tab : 'overview';
   const today = getTodayStr();
 
-  // Day-End Lock Evaluation
+  // Day-End Lock Evaluation (uses backend lock object first, fallback to day_closings array)
   const priorPending = db.day_closings.find(
     c => c.shop_id === activeShop.shop_id && c.business_date < today && (c.status === 'PENDING' || c.status === 'MISMATCHED')
   );
   const todayMismatch = db.day_closings.find(
     c => c.shop_id === activeShop.shop_id && c.business_date === today && c.status === 'MISMATCHED'
   );
-  const isDayEndLocked = Boolean(priorPending || todayMismatch);
-  const pendingLockReason = priorPending
-    ? `Prior day closing (${fmtDate(priorPending.business_date)}) is ${priorPending.status}. Complete and reconcile Day-End Cash/UPI tally to unlock billing.`
-    : todayMismatch
-      ? `Today's Cash/UPI closing is MISMATCHED and requires Admin review.`
-      : '';
+  const isDayEndLocked = db.dayEndLock ? Boolean(db.dayEndLock.locked) : Boolean(priorPending || todayMismatch);
+  const lockDate = db.dayEndLock?.business_date || priorPending?.business_date;
+  const lockStatus = db.dayEndLock?.status || priorPending?.status || 'MISMATCHED';
+  const pendingLockReason = isDayEndLocked
+    ? (lockDate && lockDate < today
+        ? `Prior day closing (${fmtDate(lockDate)}) is ${lockStatus}. Complete and reconcile Day-End Cash/UPI tally to unlock billing.`
+        : `Today's Cash/UPI closing is ${lockStatus} and requires Admin review.`)
+    : '';
 
   const unreadNotifs = (db.notifications || []).filter(n => !Array.isArray(n.read_by) || !n.read_by.includes(user.id));
+  const unreadCountDisplay = Math.max(unreadNotifs.length, Number(db.unreadNotifCount || 0));
 
   // ========================================================================
   // BACKEND MUTATION HANDLERS
@@ -447,11 +570,14 @@ export default function App() {
     if (!canManageParties) return;
     const f = e.target;
     const gstin = f.gstin.value.trim().toUpperCase();
+    const pickedCode = f.stateCode?.value || '09';
+    const masterSt = (db.states || []).find(s => s.code === pickedCode);
     const payload = {
       name: f.partyName.value.trim(),
       type: partyModal.mode === 'edit' ? partyModal.data.type : f.partyType.value,
       mobile: f.mobile.value.trim(),
-      state: f.state.value.trim(),
+      stateCode: pickedCode,
+      state: masterSt ? masterSt.name : (f.state?.value?.trim() || 'Uttar Pradesh'),
       gstin,
       dlNo: f.dlNo.value.trim(),
       dlExpiry: f.dlExpiry.value,
@@ -488,21 +614,38 @@ export default function App() {
   async function markNotificationRead(id) {
     try {
       await apiRequest(`/notifications/${id}/read`, { method: 'POST' });
-      await refreshState({ silent: true });
+      setDb(prev => ({
+        ...prev,
+        unreadNotifCount: Math.max(0, (prev.unreadNotifCount || 0) - 1),
+        notifications: (prev.notifications || []).map(n =>
+          n.id === id ? { ...n, read_by: [...(n.read_by || []), user.id] } : n
+        )
+      }));
     } catch (_) {}
   }
 
   async function markAllRead() {
     try {
       await apiRequest('/notifications/read-all', { method: 'POST' });
-      await refreshState({ silent: true });
+      setDb(prev => ({
+        ...prev,
+        unreadNotifCount: 0,
+        notifications: (prev.notifications || []).map(n => ({
+          ...n,
+          read_by: Array.isArray(n.read_by) && n.read_by.includes(user.id) ? n.read_by : [...(n.read_by || []), user.id]
+        }))
+      }));
     } catch (_) {}
   }
 
   const pendingApprovalsCount = canApprove
-    ? db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING').length +
-      db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id && q.status === 'QUARANTINE').length +
-      db.day_closings.filter(c => c.shop_id === activeShop.shop_id && (c.status === 'PENDING' || c.status === 'MISMATCHED')).length
+    ? (db.closingSummary
+        ? db.closingSummary.pendingApprovalsTotal
+        : db.overview
+          ? db.overview.pendingEodsCount + db.overview.mismatchClosingsCount + db.overview.pendingCancelsCount + db.overview.pendingQuarantineCount
+          : db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id && c.status === 'PENDING').length +
+            db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id && q.status === 'QUARANTINE').length +
+            db.day_closings.filter(c => c.shop_id === activeShop.shop_id && (c.status === 'PENDING' || c.status === 'MISMATCHED')).length)
     : 0;
 
   return (
@@ -559,10 +702,10 @@ export default function App() {
           <div className="topbar-right">
             <button
               type="button"
-              className={`btn btn--sm ${unreadNotifs.length > 0 ? 'btn-tint' : 'btn-glass'}`}
-              onClick={() => setNotifOpen(true)}
+              className={`btn btn--sm ${unreadCountDisplay > 0 ? 'btn-tint' : 'btn-glass'}`}
+              onClick={handleOpenNotifications}
             >
-              Notices{unreadNotifs.length > 0 ? ` (${unreadNotifs.length})` : ''}
+              Notices{unreadCountDisplay > 0 ? ` (${unreadCountDisplay})` : ''}
             </button>
 
             <div className="user-chip">
@@ -579,7 +722,7 @@ export default function App() {
         </header>
 
         <main className="content-scroll">
-          {loadingState && db.medicines.length === 0 ? (
+          {loadingState && !booted ? (
             <div className="container">
               <div className="glass-panel panel-pad empty-cell">Connecting to PostgreSQL...</div>
             </div>
@@ -594,7 +737,7 @@ export default function App() {
                   isDayEndLocked={isDayEndLocked}
                   pendingLockReason={pendingLockReason}
                   onNavigate={navigateTo}
-                  onOpenDoc={setOpenDoc}
+                  onOpenDoc={handleOpenDoc}
                   onOpenPayment={openPaymentModal}
                   onMarkNotifRead={markNotificationRead}
                 />
@@ -610,12 +753,13 @@ export default function App() {
                   pendingLockReason={pendingLockReason}
                   onNavigate={navigateTo}
                   onSaveSale={handleSaveSale}
+                  onQueryChange={updateViewQuery}
                   onOpenAddCustomer={() => setPartyModal({ mode: 'add', defaultType: 'Customer', data: null })}
                   onOpenRenewDL={pid => {
                     const p = db.parties.find(x => x.id === pid);
                     if (p) setPartyModal({ mode: 'edit', defaultType: p.type, data: p });
                   }}
-                  onOpenDoc={setOpenDoc}
+                  onOpenDoc={handleOpenDoc}
                   onToast={toast}
                 />
               )}
@@ -629,9 +773,10 @@ export default function App() {
                   onSavePurchase={handleSavePurchase}
                   onReceivePendingPO={handleReceivePendingPO}
                   onAddMedicinesBatch={handleAddMedicinesBatch}
+                  onQueryChange={updateViewQuery}
                   onOpenAddSupplier={() => setPartyModal({ mode: 'add', defaultType: 'Supplier', data: null })}
                   onOpenAddMedicine={() => setMedModal({ mode: 'add', data: null })}
-                  onOpenDoc={setOpenDoc}
+                  onOpenDoc={handleOpenDoc}
                   onToast={toast}
                 />
               )}
@@ -645,6 +790,8 @@ export default function App() {
                   initialView={invInitialView}
                   onClearExpired={handleClearExpired}
                   onInspectQuarantine={handleInspectQuarantine}
+                  onQueryChange={updateViewQuery}
+                  onFetchMedicineDetail={medId => apiRequest(`/inventory/medicines/${medId}/detail`)}
                   onOpenAddMedicine={() => setMedModal({ mode: 'add', data: null })}
                   onOpenEditMedicine={m => setMedModal({ mode: 'edit', data: m })}
                   onOpenAddStock={m => setStockModal(m)}
@@ -659,6 +806,7 @@ export default function App() {
                   user={user}
                   onCreateSalesReturn={handleCreateSalesReturn}
                   onCreateCancelRequest={handleCreateCancelRequest}
+                  onQueryChange={updateViewQuery}
                   onToast={toast}
                 />
               )}
@@ -669,10 +817,12 @@ export default function App() {
                   db={db}
                   user={user}
                   initialFilter={partiesInitialFilter}
+                  onQueryChange={updateViewQuery}
+                  onFetchPartyDetail={pid => apiRequest(`/parties/${pid}/detail`)}
                   onOpenAddParty={() => setPartyModal({ mode: 'add', defaultType: 'Customer', data: null })}
                   onOpenEditParty={p => setPartyModal({ mode: 'edit', defaultType: p.type, data: p })}
                   onOpenPayment={openPaymentModal}
-                  onOpenDoc={setOpenDoc}
+                  onOpenDoc={handleOpenDoc}
                   onSendOverdueReminder={async invId => {
                     try {
                       await apiRequest(`/sales/${invId}/reminder`, { method: 'POST' });
@@ -695,11 +845,12 @@ export default function App() {
                   activeShop={activeShop}
                   user={user}
                   initialSubTab={closingsInitialTab}
+                  onQueryChange={updateViewQuery}
                   onSubmitDayClosing={handleSubmitDayClosing}
                   onResolveClosingMismatch={handleResolveClosingMismatch}
                   onReviewCancelRequest={handleReviewCancelRequest}
                   onInspectQuarantine={handleInspectQuarantine}
-                  onOpenDoc={setOpenDoc}
+                  onOpenDoc={handleOpenDoc}
                 />
               )}
 
@@ -708,7 +859,7 @@ export default function App() {
               )}
 
               {currentTab === 'users' && canManageUsers && (
-                <UsersManagePage db={db} user={user} onRefresh={() => refreshState({ silent: true })} onToast={toast} />
+                <UsersManagePage db={db} user={user} onRefresh={() => refreshState({ silent: true })} onQueryChange={updateViewQuery} onToast={toast} />
               )}
 
               {currentTab === 'superadmin' && isSuper && (
@@ -841,8 +992,17 @@ export default function App() {
                     <input name="mobile" required className="input mono" defaultValue={partyModal.data?.mobile || ''} />
                   </div>
                   <div className="field">
-                    <label className="label">State</label>
-                    <input name="state" required className="input" defaultValue={partyModal.data?.state || 'Uttar Pradesh'} />
+                    <label className="label">State (Master)</label>
+                    <select name="stateCode" required className="select" defaultValue={partyModal.data?.stateCode || '09'}>
+                      {(db.states && db.states.length > 0
+                        ? db.states
+                        : [{ code: '09', name: 'Uttar Pradesh' }, { code: '07', name: 'Delhi' }, { code: '24', name: 'Gujarat' }, { code: '27', name: 'Maharashtra' }]
+                      ).map(st => (
+                        <option key={st.code} value={st.code}>
+                          {st.name} ({st.code})
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <div className="field">
                     <label className="label">GSTIN</label>
