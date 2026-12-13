@@ -19,7 +19,6 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
   const [password, setPassword] = useState('');
   const [confirmAddPassword, setConfirmAddPassword] = useState('');
   const [role, setRole] = useState('OPERATOR');
-  const [panelScope, setPanelScope] = useState('WHOLESALE');
   const [busy, setBusy] = useState(false);
 
   // Track which user IDs have visible password toggled in the list
@@ -48,7 +47,7 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
       currentVisiblePassword: u.visible_password || '',
       newPassword: '',
       confirmPassword: '',
-      panel_scope: u.panel_scope || 'WHOLESALE',
+      panel_scope: 'WHOLESALE',
       is_active: Boolean(u.is_active),
       permissions: resolvePermissions(u)
     });
@@ -90,7 +89,7 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
           username: cleanUsername,
           password,
           role,
-          panel_scope: panelScope,
+          panel_scope: 'WHOLESALE',
           permissions: defaultPermissionsForRole(role)
         })
       });
@@ -226,7 +225,6 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                 <th>Username</th>
                 <th>Password</th>
                 <th>Role</th>
-                <th>Panel</th>
                 <th>Permissions</th>
                 <th>Status</th>
                 <th className="num">Action</th>
@@ -234,7 +232,7 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
             </thead>
             <tbody>
               {pg.pageItems.length === 0 ? (
-                <tr><td colSpan={8} className="empty-cell">No accounts found.</td></tr>
+                <tr><td colSpan={7} className="empty-cell">No accounts found.</td></tr>
               ) : (
                 pg.pageItems.map(u => {
                   const perms = resolvePermissions(u);
@@ -271,7 +269,6 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                           {u.role}
                         </span>
                       </td>
-                      <td data-label="Panel" className="mono">{u.panel_scope}</td>
                       <td data-label="Permissions">
                         <span className="badge badge--neutral">
                           {u.role === 'SUPERADMIN' ? 'Logs & Users' : `${activePermCount} / ${PERMISSION_CATALOG.length} Enabled`}
@@ -362,20 +359,12 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                     <input type="password" className="input" required minLength={5} value={confirmAddPassword} onChange={e => setConfirmAddPassword(e.target.value)} />
                   </div>
                 </div>
-                <div className="grid-2">
-                  <div className="field">
-                    <label className="label">Role</label>
-                    <select className="select" value={role} onChange={e => setRole(e.target.value)}>
-                      <option value="OPERATOR">Operator (Sales Manager)</option>
-                      <option value="ADMIN">Admin</option>
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label className="label">Panel Scope</label>
-                    <select className="select" value={panelScope} onChange={e => setPanelScope(e.target.value)}>
-                      <option value="WHOLESALE">Wholesale Panel</option>
-                    </select>
-                  </div>
+                <div className="field">
+                  <label className="label">Role</label>
+                  <select className="select" value={role} onChange={e => setRole(e.target.value)}>
+                    <option value="OPERATOR">Operator (Sales Manager)</option>
+                    <option value="ADMIN">Admin</option>
+                  </select>
                 </div>
               </div>
               <div className="modal-foot">
@@ -491,30 +480,17 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
 
                 {editUser.role !== 'SUPERADMIN' ? (
                   <>
-                    <div className="grid-2" style={{ alignItems: 'center' }}>
-                      <div className="field" style={{ marginBottom: 0 }}>
-                        <label className="label">Panel Scope</label>
-                        <select
-                          className="select"
-                          value={editUser.panel_scope === 'RETAIL' ? 'WHOLESALE' : editUser.panel_scope}
-                          onChange={e => setEditUser(prev => ({ ...prev, panel_scope: e.target.value }))}
-                        >
-                          <option value="WHOLESALE">Wholesale Panel</option>
-                          <option value="ALL">All Panels</option>
-                        </select>
+                    <label className="perm-item">
+                      <input
+                        type="checkbox"
+                        checked={editUser.is_active}
+                        onChange={e => setEditUser(prev => ({ ...prev, is_active: e.target.checked }))}
+                      />
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>Account Active</div>
+                        <div className="cell-sub">Uncheck to block sign-in immediately</div>
                       </div>
-                      <label className="perm-item" style={{ marginTop: 14 }}>
-                        <input
-                          type="checkbox"
-                          checked={editUser.is_active}
-                          onChange={e => setEditUser(prev => ({ ...prev, is_active: e.target.checked }))}
-                        />
-                        <div>
-                          <div style={{ fontWeight: 600, fontSize: 12.5 }}>Account Active</div>
-                          <div className="cell-sub">Uncheck to block sign-in immediately</div>
-                        </div>
-                      </label>
-                    </div>
+                    </label>
 
                     <div className="stack-xs">
                       <div className="toolbar">

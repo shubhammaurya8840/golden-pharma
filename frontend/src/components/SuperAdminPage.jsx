@@ -237,6 +237,15 @@ export default function SuperAdminPage({ db, onToast }) {
   const [inspectLog, setInspectLog] = useState(null);
 
   useEffect(() => {
+    if (!inspectLog) return undefined;
+    function onKeyDown(e) {
+      if (e.key === 'Escape') setInspectLog(null);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [inspectLog]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       const qs = new URLSearchParams({
         page: String(page),

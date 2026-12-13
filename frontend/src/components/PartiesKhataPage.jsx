@@ -29,6 +29,7 @@ export default function PartiesKhataPage({
   const [drawerTab, setDrawerTab] = useState('medicines'); // 'medicines' | 'bills' | 'payments' | 'khata'
   const drawerPrintRef = useRef(null);
   const searchTimerRef = useRef(null);
+  const activeDrawerIdRef = useRef(null);
   const today = getTodayStr();
 
   useEffect(() => {
@@ -115,7 +116,7 @@ export default function PartiesKhataPage({
       }
     : clientPartiesPg;
 
-  const drawerParty = drawerDetail?.party || db.parties.find(p => p.id === drawerPartyId);
+  const drawerParty = drawerPartyId ? (drawerDetail?.party || db.parties.find(p => p.id === drawerPartyId)) : null;
   const drawerStats = drawerDetail?.stats
     ? { ...drawerDetail.stats, totalBilledOrBought: drawerDetail.stats.totalBilled }
     : (drawerParty ? getPartyStats(drawerParty) : null);
@@ -221,7 +222,23 @@ export default function PartiesKhataPage({
     await onSendOverdueReminder(inv.id);
   }
 
+  function closePartyDrawer() {
+    activeDrawerIdRef.current = null;
+    setDrawerPartyId(null);
+    setDrawerDetail(null);
+  }
+
+  useEffect(() => {
+    if (!drawerPartyId) return undefined;
+    function onKeyDown(e) {
+      if (e.key === 'Escape') closePartyDrawer();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drawerPartyId]);
+
   async function openPartyDrawer(partyId) {
+    activeDrawerIdRef.current = partyId;
     setDrawerPartyId(partyId);
     setDrawerDetail(null);
     setDrawerTab('medicines');
@@ -230,7 +247,9 @@ export default function PartiesKhataPage({
     if (onFetchPartyDetail) {
       try {
         const res = await onFetchPartyDetail(partyId);
-        setDrawerDetail(res);
+        if (activeDrawerIdRef.current === partyId) {
+          setDrawerDetail(res);
+        }
       } catch (_) {}
     }
   }
@@ -426,18 +445,18 @@ export default function PartiesKhataPage({
       </div>
 
       {/* Party 360° Record Slide-Over Drawer */}
-      {drawerParty && drawerStats && (
+      {drawerPartyId && drawerParty && drawerStats && (
         <>
-          <div className="drawer-backdrop no-print" onClick={() => setDrawerPartyId(null)} />
+          <div className="drawer-backdrop no-print" onClick={closePartyDrawer} />
           <aside className="drawer">
             <div className="panel-head no-print">
-              <div>
+              <div style={{ minWidth: 0, flex: '1 1 200px' }}>
                 <h3 className="panel-title">{drawerParty.name} — Complete {drawerParty.type} Record</h3>
-                <div className="cell-sub mono">
+                <div className="cell-sub mono" style={{ wordBreak: 'break-word' }}>
                   Ph: {drawerParty.mobile} · GSTIN: {drawerParty.gstin} · DL: {drawerParty.dlNo}
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flexShrink: 0 }}>
                 {!isSuper && (
                   <button
                     type="button"
@@ -456,7 +475,7 @@ export default function PartiesKhataPage({
                 >
                   Print
                 </button>
-                <button type="button" className="btn btn-glass btn--sm" onClick={() => setDrawerPartyId(null)}>Close</button>
+                <button type="button" className="btn btn-glass btn--sm" onClick={closePartyDrawer}>Close</button>
               </div>
             </div>
 

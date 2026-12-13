@@ -41,23 +41,37 @@ export default function InventoryPage({
   const stockPrintRef = useRef(null);
   const medPrintRef = useRef(null);
   const searchTimerRef = useRef(null);
+  const activeInspectRef = useRef(null);
 
   async function openInspect(med, batchId = null) {
+    activeInspectRef.current = med?.id || null;
     setInspectMed(med);
     setSelectedBatchId(batchId);
     setInspectDetail(null);
     if (onFetchMedicineDetail && med?.id) {
       try {
         const res = await onFetchMedicineDetail(med.id);
-        setInspectDetail(res);
+        if (activeInspectRef.current === med.id) {
+          setInspectDetail(res);
+        }
       } catch (_) {}
     }
   }
   function closeInspect() {
+    activeInspectRef.current = null;
     setInspectMed(null);
     setInspectDetail(null);
     setSelectedBatchId(null);
   }
+
+  useEffect(() => {
+    if (!inspectMed) return undefined;
+    function onKeyDown(e) {
+      if (e.key === 'Escape') closeInspect();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [inspectMed]);
 
   useEffect(() => {
     if (initialView) setView(initialView);
@@ -685,13 +699,13 @@ export default function InventoryPage({
           <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) closeInspect(); }}>
             <div className="modal" style={{ maxWidth: 820 }}>
               <div className="modal-head">
-                <div>
+                <div style={{ minWidth: 0, flex: '1 1 200px' }}>
                   <h3 className="panel-title">{med.name}</h3>
-                  <div className="cell-sub mono">
+                  <div className="cell-sub mono" style={{ wordBreak: 'break-word' }}>
                     {med.brand} · Rack {med.rack_id} · HSN {med.hsn} · GST {med.gst_rate}% · 1C={med.strips_per_box}S ({tpc} {med.base_unit}s)
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flexShrink: 0 }}>
                   <button
                     type="button"
                     className="btn btn-glass btn--xs"

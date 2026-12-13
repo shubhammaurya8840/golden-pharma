@@ -138,7 +138,8 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
 }
 
 .panel-title {
@@ -364,7 +365,8 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   background: rgba(255, 255, 255, 0.40);
   backdrop-filter: blur(26px) saturate(180%);
   -webkit-backdrop-filter: blur(26px) saturate(180%);
@@ -379,6 +381,8 @@ button {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  overflow: hidden;
+  flex: 1 1 auto;
 }
 
 .topbar-brand {
@@ -386,6 +390,8 @@ button {
   font-weight: 700;
   color: var(--accent);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar-sep {
@@ -408,6 +414,7 @@ button {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .shop-select {
@@ -953,8 +960,24 @@ table.tbl {
   padding: 14px 20px;
   border-bottom: 1px solid var(--line-subtle);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.modal-head > div:first-child,
+.modal-head > .panel-title,
+.drawer > .panel-head > div:first-child {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.modal-head > button:last-child,
+.modal-head > div:last-child,
+.drawer > .panel-head > div:last-child,
+.drawer > .panel-head > button:last-child {
   flex-shrink: 0;
 }
 
@@ -975,6 +998,7 @@ table.tbl {
   background: rgba(255, 255, 255, 0.44);
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1054,6 +1078,7 @@ table.tbl {
 @media screen and (max-width: 900px) {
   .shell { padding: 8px; gap: 8px; }
   .mobile-toggle { display: inline-flex; }
+  .drawer .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sidebar {
     position: fixed;
     top: 8px;
@@ -1148,18 +1173,32 @@ table.tbl {
 
 @media screen and (max-width: 680px) {
   .topbar {
-    flex-wrap: nowrap;
-    min-height: 48px;
-    padding: 6px 12px;
+    flex-direction: column;
+    align-items: stretch;
+    min-height: 0;
+    padding: 8px 10px;
     gap: 8px;
+  }
+  .topbar-left {
+    width: 100%;
+    justify-content: flex-start;
   }
   .topbar-sep, .topbar-title, .user-name {
     display: none;
   }
   .topbar-right {
-    width: auto;
-    flex-wrap: nowrap;
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
     gap: 6px;
+    padding-top: 6px;
+    border-top: 1px solid rgba(15, 23, 42, 0.06);
+  }
+  .topbar-right .user-chip {
+    height: auto;
+  }
+  .topbar-right > button:last-child {
+    margin-left: auto;
   }
   .panel-pad { padding: 12px; }
   .panel-head { padding: 10px 12px; flex-wrap: wrap; }
@@ -1180,7 +1219,9 @@ table.tbl {
 
 @media screen and (max-width: 640px) {
   .kpi-grid, .grid-4, .demo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .grid-3, .perm-grid { grid-template-columns: 1fr; }
+  .grid-3, .perm-grid, .grid-2 { grid-template-columns: 1fr; }
+  .pill-group { width: 100%; }
+  .pill-btn { flex: 1 1 auto; text-align: center; height: 28px; font-size: 11.5px; }
   .kpi-card { padding: 11px 12px; }
   .kpi-val { font-size: 16px; }
   .pg-bar { justify-content: center; }

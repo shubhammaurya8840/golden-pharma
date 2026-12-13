@@ -245,6 +245,21 @@ export default function App() {
     fetchViewState(tab, viewQuery, { silent: booted });
   }, [user?.id, tab, viewQuery, fetchViewState]);
 
+  useEffect(() => {
+    function onKeyDown(e) {
+      if (e.key !== 'Escape') return;
+      if (openDoc) return setOpenDoc(null);
+      if (payModal) return setPayModal(null);
+      if (stockModal) return setStockModal(null);
+      if (medModal) return setMedModal(null);
+      if (partyModal) return setPartyModal(null);
+      if (notifOpen) return setNotifOpen(false);
+      if (sidebarOpen) setSidebarOpen(false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openDoc, payModal, stockModal, medModal, partyModal, notifOpen, sidebarOpen]);
+
   function handleLogin(u, token, loginPayload = {}) {
     sessionEpochRef.current += 1;
     sessionVerifiedRef.current = true;
