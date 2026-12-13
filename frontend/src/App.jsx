@@ -696,7 +696,7 @@ export default function App() {
 
   return (
     <div className="shell">
-      {sidebarOpen && <div className="drawer-backdrop" onClick={() => setSidebarOpen(false)} />}
+      {sidebarOpen && <div className="drawer-backdrop drawer-backdrop--sidebar" onClick={() => setSidebarOpen(false)} />}
 
       <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="sidebar-head">

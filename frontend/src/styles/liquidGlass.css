@@ -1026,6 +1026,10 @@ table.tbl {
   .grid-2 { grid-template-columns: 1fr; }
 }
 
+@media screen and (min-width: 901px) {
+  .drawer-backdrop--sidebar { display: none; }
+}
+
 @media screen and (max-width: 900px) {
   .shell { padding: 8px; gap: 8px; }
   .mobile-toggle { display: inline-flex; }
@@ -1034,13 +1038,16 @@ table.tbl {
     top: 8px;
     left: 8px;
     bottom: 8px;
-    z-index: 75;
-    background: rgba(255, 255, 255, 0.92);
+    z-index: 85;
+    background: rgba(255, 255, 255, 0.86);
     transform: translateX(-115%);
     transition: transform 0.2s ease;
-    z-index: 65;
+    pointer-events: none;
   }
-  .sidebar.open { transform: translateX(0); }
+  .sidebar.open {
+    transform: translateX(0);
+    pointer-events: auto;
+  }
 }
 
 @media screen and (max-width: 860px) {
