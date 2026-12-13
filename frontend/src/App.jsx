@@ -26,6 +26,7 @@ import ReportsPage from './components/ReportsPage';
 import UsersManagePage from './components/UsersManagePage';
 import SuperAdminPage from './components/SuperAdminPage';
 import InvoiceModal from './components/InvoiceModal';
+import PaymentModeDetails, { EMPTY_PAY_DETAILS, PAYMENT_MODE_OPTIONS } from './components/PaymentModeDetails';
 
 const SESSION_KEY = 'golden_pharma_session_v2';
 
@@ -105,7 +106,9 @@ export default function App() {
   const [openDoc, setOpenDoc] = useState(null);
   const [notifOpen, setNotifOpen] = useState(false);
   const [mastersEpoch, setMastersEpoch] = useState(0);
+  const [partiesEpoch, setPartiesEpoch] = useState(0);
   const [lastAddedSupplierId, setLastAddedSupplierId] = useState('');
+  const [lastAddedCustomerId, setLastAddedCustomerId] = useState('');
   const sessionEpochRef = React.useRef(0);
   const sessionVerifiedRef = React.useRef(false);
   const statesLoadedRef = React.useRef(false);
@@ -382,6 +385,7 @@ export default function App() {
       direction: defaultParty.type === 'Customer' ? 'receive' : 'pay',
       amount: defaultParty.currentBalance > 0 ? round2(defaultParty.currentBalance) : 500,
       mode: 'UPI',
+      payDetails: { ...EMPTY_PAY_DETAILS },
       note: ''
     });
   }
@@ -410,16 +414,13 @@ export default function App() {
   const currentTab = visibleNav.some(n => n.id === tab) ? tab : 'overview';
   const today = getTodayStr();
 
-  // Day-End Lock Evaluation (uses backend lock object first, fallback to day_closings array)
-  const priorPending = db.day_closings.find(
-    c => c.shop_id === activeShop.shop_id && c.business_date < today && (c.status === 'PENDING' || c.status === 'MISMATCHED')
+  // Day-End Lock Evaluation (uses backend lock object first, fallback to day_closings MISMATCHED check for non-Admin)
+  const fallbackMismatch = !isAdmin && db.day_closings.find(
+    c => c.shop_id === activeShop.shop_id && c.business_date <= today && c.status === 'MISMATCHED'
   );
-  const todayMismatch = db.day_closings.find(
-    c => c.shop_id === activeShop.shop_id && c.business_date === today && c.status === 'MISMATCHED'
-  );
-  const isDayEndLocked = db.dayEndLock ? Boolean(db.dayEndLock.locked) : Boolean(priorPending || todayMismatch);
-  const lockDate = db.dayEndLock?.business_date || priorPending?.business_date;
-  const lockStatus = db.dayEndLock?.status || priorPending?.status || 'MISMATCHED';
+  const isDayEndLocked = db.dayEndLock ? Boolean(db.dayEndLock.locked) : Boolean(fallbackMismatch);
+  const lockDate = db.dayEndLock?.business_date || fallbackMismatch?.business_date;
+  const lockStatus = db.dayEndLock?.status || fallbackMismatch?.status || 'MISMATCHED';
   const pendingLockReason = isDayEndLocked
     ? (lockDate && lockDate < today
         ? `Prior day closing (${fmtDate(lockDate)}) is ${lockStatus}. Complete and reconcile Day-End Cash/UPI tally to unlock billing.`
@@ -435,7 +436,10 @@ export default function App() {
   async function handleSaveSale(invPayload) {
     try {
       const res = await apiRequest('/sales', { method: 'POST', body: JSON.stringify(invPayload) });
-      toast(`Invoice ${res.invoice.id} saved & stock deducted.`, 'ok');
+      toast(
+        `Invoice ${res.invoice.id} saved${res.invoice.postEodNextDay ? ` (Next Day ${fmtDate(res.invoice.date)})` : ''} & stock deducted.`,
+        'ok'
+      );
       setOpenDoc({ ...res.invoice, docType: 'SALE' });
       await refreshState({ silent: true });
     } catch (err) {
@@ -556,16 +560,16 @@ export default function App() {
     }
   }
 
-  async function handleResolveClosingMismatch(closingId, decision = 'APPROVE') {
+  async function handleResolveClosingMismatch(closingId, decision = 'APPROVE', reason = '') {
     if (!canApprove) return;
     try {
       await apiRequest(`/day-closings/${closingId}/review`, {
         method: 'POST',
-        body: JSON.stringify({ decision })
+        body: JSON.stringify({ decision, reason })
       });
       toast(
         decision === 'REJECT'
-          ? 'Day-End returned to Operator for re-entry. Both notified.'
+          ? 'Day-End unlocked & returned to Operator for re-entry. Both notified.'
           : 'Day-End approved & reconciled. Both Admin & Operator notified.',
         'ok'
       );
@@ -672,17 +676,33 @@ export default function App() {
   async function savePartyModal(payload) {
     if (!canManageParties || !partyModal) return;
     try {
+      let savedParty = null;
       if (partyModal.mode === 'edit') {
-        await apiRequest(`/parties/${partyModal.data.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        const res = await apiRequest(`/parties/${partyModal.data.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        savedParty = res.party || null;
         toast(`Updated ${payload.name}.`, 'ok');
       } else {
         const res = await apiRequest('/parties', { method: 'POST', body: JSON.stringify(payload) });
+        savedParty = res.party || null;
         toast(`Added ${payload.name} (${payload.type}).`, 'ok');
-        if (payload.type === 'Supplier' && res.party?.id) {
-          setLastAddedSupplierId(res.party.id);
+        if (payload.type === 'Customer' && savedParty?.id) {
+          setLastAddedCustomerId(savedParty.id);
         }
-        setMastersEpoch(n => n + 1);
+        if (payload.type === 'Supplier' && savedParty?.id) {
+          setLastAddedSupplierId(savedParty.id);
+        }
       }
+      if (savedParty?.id) {
+        setDb(prev => {
+          const rest = (prev.parties || []).filter(p => p.id !== savedParty.id);
+          return {
+            ...prev,
+            parties: [savedParty, ...rest].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
+          };
+        });
+      }
+      setMastersEpoch(n => n + 1);
+      setPartiesEpoch(n => n + 1);
       setPartyModal(null);
       await refreshState({ silent: true });
     } catch (err) {
@@ -855,6 +875,9 @@ export default function App() {
                   user={user}
                   isDayEndLocked={isDayEndLocked}
                   pendingLockReason={pendingLockReason}
+                  postEodInfo={db.dayEndLock}
+                  lastAddedCustomerId={lastAddedCustomerId}
+                  partiesEpoch={partiesEpoch}
                   onNavigate={navigateTo}
                   onSaveSale={handleSaveSale}
                   onQueryChange={updateViewQuery}
@@ -874,6 +897,8 @@ export default function App() {
                   db={db}
                   activeShop={activeShop}
                   user={user}
+                  lastAddedSupplierId={lastAddedSupplierId}
+                  partiesEpoch={partiesEpoch}
                   onSavePurchase={handleSavePurchase}
                   onReceivePendingPO={handleReceivePendingPO}
                   onAddMedicinesBatch={handleAddMedicinesBatch}
@@ -1178,25 +1203,36 @@ export default function App() {
                         name="mode"
                         className="select"
                         value={payModal.mode}
-                        onChange={e => setPayModal(prev => ({ ...prev, mode: e.target.value }))}
+                        onChange={e =>
+                          setPayModal(prev => ({
+                            ...prev,
+                            mode: e.target.value,
+                            payDetails: { ...EMPTY_PAY_DETAILS }
+                          }))
+                        }
                       >
-                        <option value="UPI">UPI</option>
-                        <option value="Cash">Cash</option>
-                        <option value="Bank">Bank</option>
+                        {PAYMENT_MODE_OPTIONS.map(m => (
+                          <option key={m.value} value={m.value}>{m.label}</option>
+                        ))}
                       </select>
                     </div>
                     <div className="field">
-                      <label className="label">UTR / Note</label>
+                      <label className="label">Note / Remark (Optional)</label>
                       <input
                         name="note"
                         type="text"
                         className="input"
-                        placeholder="Reference"
+                        placeholder="Optional payment note"
                         value={payModal.note}
                         onChange={e => setPayModal(prev => ({ ...prev, note: e.target.value }))}
                       />
                     </div>
                   </div>
+                  <PaymentModeDetails
+                    mode={payModal.mode}
+                    details={payModal.payDetails || EMPTY_PAY_DETAILS}
+                    onChange={nextDetails => setPayModal(prev => ({ ...prev, payDetails: nextDetails }))}
+                  />
                 </div>
                 <div className="modal-foot">
                   <button type="button" className="btn btn-glass" onClick={() => setPayModal(null)}>Cancel</button>

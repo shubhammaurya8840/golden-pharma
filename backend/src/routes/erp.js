@@ -65,6 +65,58 @@ async function recalcPartySql(client, partyId) {
   return bal;
 }
 
+function formatPayDetailsNote(mode, details = {}, fallbackNote = '') {
+  const cleanExtra = String(fallbackNote || '').trim();
+  if (!mode || mode === 'Cash') return cleanExtra;
+  const d = details && typeof details === 'object' ? details : {};
+  const parts = [];
+  if (mode === 'UPI') {
+    const utr = String(d.utr || d.ref || '').trim();
+    if (utr) parts.push(`UTR: ${utr}`);
+  } else if (mode === 'Bank') {
+    const bank = String(d.bankName || d.bank_name || '').trim();
+    const utr = String(d.utr || d.ref || '').trim();
+    if (bank) parts.push(`Bank: ${bank}`);
+    if (utr) parts.push(`Ref: ${utr}`);
+  } else if (mode === 'Cheque') {
+    const chq = String(d.chequeNo || d.cheque_no || '').trim();
+    const bank = String(d.bankName || d.bank_name || '').trim();
+    const chqDate = String(d.chequeDate || d.cheque_date || '').trim();
+    if (chq) parts.push(`Cheque #${chq}`);
+    if (bank) parts.push(bank);
+    if (chqDate) parts.push(`Dt: ${chqDate}`);
+  }
+  if (cleanExtra) parts.push(cleanExtra);
+  return parts.join(' · ');
+}
+
+async function resolveBusinessDateForTx(client, shopId, today, userRole) {
+  if (userRole !== 'ADMIN') {
+    const priorLockRes = await client.query(
+      `SELECT business_date, status FROM day_closings
+       WHERE shop_id = $1 AND business_date <= $2 AND status = 'MISMATCHED'
+       LIMIT 1`,
+      [shopId, today]
+    );
+    if (priorLockRes.rows[0]) {
+      throw Object.assign(
+        new Error(`Day-End Cash/UPI lock active (${priorLockRes.rows[0].business_date}: ${priorLockRes.rows[0].status}). Billing blocked until Admin reconciles.`),
+        { status: 423 }
+      );
+    }
+  }
+
+  const todayDcRes = await client.query(
+    `SELECT status FROM day_closings WHERE shop_id = $1 AND business_date = $2 LIMIT 1`,
+    [shopId, today]
+  );
+  const st = todayDcRes.rows[0]?.status;
+  if (st && ['PENDING', 'RECONCILED', 'MISMATCHED'].includes(st)) {
+    return { activeDate: addDays(today, 1), isPostEodNextDay: true };
+  }
+  return { activeDate: today, isPostEodNextDay: false };
+}
+
 // POST /api/v1/auth/login
 erpRouter.post('/auth/login', async (req, res, next) => {
   try {
@@ -276,19 +328,7 @@ erpRouter.post('/sales', requireAuth, requirePermission('create_sales'), async (
 
     const invoice = await withTx(async client => {
       const today = getTodayStr();
-      // Check Day-End Lock
-      const lockRes = await client.query(
-        `SELECT business_date, status FROM day_closings
-         WHERE shop_id = $1 AND ((business_date < $2 AND status IN ('PENDING', 'MISMATCHED')) OR (business_date = $2 AND status = 'MISMATCHED'))
-         LIMIT 1`,
-        [shopId, today]
-      );
-      if (lockRes.rows[0]) {
-        throw Object.assign(
-          new Error(`Day-End Cash/UPI lock active (${lockRes.rows[0].business_date}: ${lockRes.rows[0].status}). Billing blocked until Admin reconciles.`),
-          { status: 423 }
-        );
-      }
+      const { activeDate, isPostEodNextDay } = await resolveBusinessDateForTx(client, shopId, today, req.user.role);
 
       const shopRes = await client.query('SELECT * FROM shops WHERE shop_id = $1', [shopId]);
       const shop = shopRes.rows[0];
@@ -363,14 +403,15 @@ erpRouter.post('/sales', requireAuth, requirePermission('create_sales'), async (
       const grandTotal = round2(subtotal + totalGst);
       const paidAmt = round2(Math.min(grandTotal, Math.max(0, Number(p.paid) || 0)));
       const payMode = p.payMode || 'UPI';
-      const dueDate = addDays(today, 15);
+      const payNote = formatPayDetailsNote(payMode, p.payDetails, p.note || 'Paid at billing');
+      const dueDate = addDays(activeDate, 15);
 
       await deductStockTx(client, { shopId, channel, refDoc: invId, user: req.user, items: deductPayload });
 
       await client.query(
         `INSERT INTO sales_invoices (id, shop_id, channel, date, due_date, party_id, party_name, gst_type, subtotal, total_gst, total, paid, status, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'POSTED',$13)`,
-        [invId, shopId, channel, today, dueDate, cust.id, cust.name, gstType, subtotal, totalGst, grandTotal, paidAmt, req.user.id]
+        [invId, shopId, channel, activeDate, dueDate, cust.id, cust.name, gstType, subtotal, totalGst, grandTotal, paidAmt, req.user.id]
       );
 
       for (const l of computedLines) {
@@ -384,14 +425,14 @@ erpRouter.post('/sales', requireAuth, requirePermission('create_sales'), async (
       await client.query(
         `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,'','',$9)`,
-        [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-D`, shopId, channel, cust.id, today, invId, `Wholesale Bill (${gstType})`, grandTotal, req.user.id]
+        [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-D`, shopId, channel, cust.id, activeDate, invId, `Wholesale Bill (${gstType})`, grandTotal, req.user.id]
       );
 
       if (paidAmt > 0) {
         await client.query(
           `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,'Paid at billing',$10)`,
-          [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-C`, shopId, channel, cust.id, today, `${invId}/RCPT`, `Received on Bill (${payMode})`, paidAmt, payMode, req.user.id]
+           VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,$10,$11)`,
+          [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-C`, shopId, channel, cust.id, activeDate, `${invId}/RCPT`, `Received on Bill (${payMode})`, paidAmt, payMode, payNote, req.user.id]
         );
       }
 
@@ -406,15 +447,15 @@ erpRouter.post('/sales', requireAuth, requirePermission('create_sales'), async (
         entity_id: invId,
         severity: 'INFO',
         before_state: 'New Sale Bill',
-        after_state: `Billed ${cust.name} for ₹${grandTotal.toFixed(2)} (${paidAmt > 0 ? `Paid ₹${paidAmt.toFixed(2)} via ${payMode}` : 'Credit'})`,
-        after_json: { id: invId, party: cust.name, total: grandTotal, paid: paidAmt, lines: computedLines.length }
+        after_state: `Billed ${cust.name} for ₹${grandTotal.toFixed(2)} (${paidAmt > 0 ? `Paid ₹${paidAmt.toFixed(2)} via ${payMode}` : 'Credit'})${isPostEodNextDay ? ` · Next Business Day ${activeDate}` : ''}`,
+        after_json: { id: invId, party: cust.name, total: grandTotal, paid: paidAmt, lines: computedLines.length, business_date: activeDate, postEodNextDay: isPostEodNextDay }
       });
 
       return {
         id: invId,
         shop_id: shopId,
         channel,
-        date: today,
+        date: activeDate,
         due_date: dueDate,
         party_id: cust.id,
         party_name: cust.name,
@@ -424,6 +465,7 @@ erpRouter.post('/sales', requireAuth, requirePermission('create_sales'), async (
         total: grandTotal,
         paid: paidAmt,
         status: 'POSTED',
+        postEodNextDay: isPostEodNextDay,
         items: computedLines
       };
     });
@@ -612,6 +654,7 @@ erpRouter.post(
         const total = round2(subtotal + totalGst);
         const paid = round2(Math.min(total, Math.max(0, Number(p.paid) || 0)));
         const payMode = p.payMode || 'Bank';
+        const purPayNote = formatPayDetailsNote(payMode, p.payDetails, p.note || '');
 
         await client.query(
           `INSERT INTO purchases (id, shop_id, date, supplier_id, supplier_name, supplier_inv_no, gst_type, subtotal, total_gst, total, paid, created_by)
@@ -636,8 +679,8 @@ erpRouter.post(
         if (paid > 0) {
           await client.query(
             `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
-             VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,$7,0,$8,'',$9)`,
-            [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-PP`, shopId, sup.id, invDate, `${purId}/PAY`, `Paid on Purchase (${payMode})`, paid, payMode, req.user.id]
+             VALUES ($1,$2,'WHOLESALE',$3,$4,$5,$6,$7,0,$8,$9,$10)`,
+            [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-PP`, shopId, sup.id, invDate, `${purId}/PAY`, `Paid on Purchase (${payMode})`, paid, payMode, purPayNote, req.user.id]
           );
         }
 
@@ -1335,12 +1378,18 @@ erpRouter.post('/day-closings', requireAuth, requirePermission('submit_eod'), as
     const targetDate = String(req.body?.business_date || getTodayStr());
     const actualCashRaw = Number(req.body?.actual_cash ?? 0);
     const actualUpiRaw = Number(req.body?.actual_upi ?? 0);
-    if (!Number.isFinite(actualCashRaw) || actualCashRaw < 0 || !Number.isFinite(actualUpiRaw) || actualUpiRaw < 0) {
-      return res.status(400).json({ error: 'Closing Cash and UPI amounts must be non-negative numbers.' });
+    const expAmtRaw = Number(req.body?.expense_amount ?? 0);
+    if (!Number.isFinite(actualCashRaw) || actualCashRaw < 0 || !Number.isFinite(actualUpiRaw) || actualUpiRaw < 0 || !Number.isFinite(expAmtRaw) || expAmtRaw < 0) {
+      return res.status(400).json({ error: 'Closing Cash, UPI, and Expense amounts must be non-negative numbers.' });
     }
     const actualCash = round2(actualCashRaw);
     const actualUpi = round2(actualUpiRaw);
+    const expenseAmount = round2(expAmtRaw);
+    const expenseNote = String(req.body?.expense_note || req.body?.remark || '').trim();
     const note = String(req.body?.note || '').trim();
+    if (expenseAmount > 0 && !expenseNote && !note) {
+      return res.status(400).json({ error: 'Please write a short remark explaining the petty cash / expense amount.' });
+    }
 
     const closing = await withTx(async client => {
       const existingRes = await client.query(
@@ -1392,27 +1441,34 @@ erpRouter.post('/day-closings', requireAuth, requirePermission('submit_eod'), as
         );
       }
 
-      const match = Math.abs(sysCash - actualCash) < 0.01 && Math.abs(sysUpi - actualUpi) < 0.01;
+      const cashBalanced = Math.abs(sysCash - (actualCash + expenseAmount)) < 0.01;
+      const upiBalanced = Math.abs(sysUpi - actualUpi) < 0.01;
+      const match = cashBalanced && upiBalanced;
       // Even when 100% matched, Admin MUST approve Day-End Tally (never auto-reconcile)
       const status = match ? 'PENDING' : 'MISMATCHED';
-      const finalNote = note || (match ? 'Matched 100% — Awaiting Admin Approval' : 'Cash/UPI variance detected');
+      const combinedNote = [expenseAmount > 0 ? `Petty Expense ₹${expenseAmount.toFixed(2)}: ${expenseNote || note}` : '', note]
+        .filter(Boolean)
+        .join(' · ');
+      const finalNote = combinedNote || (match ? 'Matched 100% — Awaiting Admin Approval' : 'Cash/UPI variance detected');
+      const isResubmit = Boolean(existing && existing.status === 'REJECTED');
 
       let savedId;
       if (existing) {
         await client.query(
           `UPDATE day_closings
            SET expected_cash = $1, expected_upi = $2, actual_cash = $3, actual_upi = $4,
-               status = $5, closed_by = $6, reviewed_by = NULL, note = $7, updated_at = NOW()
-           WHERE id = $8`,
-          [sysCash, sysUpi, actualCash, actualUpi, status, req.user.id, finalNote, existing.id]
+               expense_amount = $5, expense_note = $6,
+               status = $7, closed_by = $8, reviewed_by = NULL, note = $9, updated_at = NOW()
+           WHERE id = $10`,
+          [sysCash, sysUpi, actualCash, actualUpi, expenseAmount, expenseNote || note, status, req.user.id, finalNote, existing.id]
         );
         savedId = existing.id;
       } else {
         savedId = `DC-${Date.now()}`;
         await client.query(
-          `INSERT INTO day_closings (id, shop_id, business_date, expected_cash, expected_upi, actual_cash, actual_upi, status, closed_by, reviewed_by, note)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10)`,
-          [savedId, shopId, targetDate, sysCash, sysUpi, actualCash, actualUpi, status, req.user.id, finalNote]
+          `INSERT INTO day_closings (id, shop_id, business_date, expected_cash, expected_upi, actual_cash, actual_upi, expense_amount, expense_note, status, closed_by, reviewed_by, note)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULL,$12)`,
+          [savedId, shopId, targetDate, sysCash, sysUpi, actualCash, actualUpi, expenseAmount, expenseNote || note, status, req.user.id, finalNote]
         );
       }
 
@@ -1425,21 +1481,21 @@ erpRouter.post('/day-closings', requireAuth, requirePermission('submit_eod'), as
         severity: match ? 'INFO' : 'CRITICAL',
         before_state: `Expected Cash ₹${sysCash.toFixed(2)}, UPI ₹${sysUpi.toFixed(2)}`,
         after_state: match
-          ? `Submitted Cash ₹${actualCash.toFixed(2)}, UPI ₹${actualUpi.toFixed(2)} for Admin Approval`
-          : `Mismatch lock triggered — Counted Cash ₹${actualCash.toFixed(2)}, UPI ₹${actualUpi.toFixed(2)}`,
-        after_json: { business_date: targetDate, status, sysCash, sysUpi, actualCash, actualUpi },
+          ? `${isResubmit ? 'Resubmitted' : 'Submitted'} Cash ₹${actualCash.toFixed(2)}${expenseAmount > 0 ? ` + Expense ₹${expenseAmount.toFixed(2)}` : ''}, UPI ₹${actualUpi.toFixed(2)} for Admin Approval`
+          : `Mismatch lock triggered — Counted Cash ₹${actualCash.toFixed(2)}${expenseAmount > 0 ? ` + Expense ₹${expenseAmount.toFixed(2)}` : ''}, UPI ₹${actualUpi.toFixed(2)}`,
+        after_json: { business_date: targetDate, status, sysCash, sysUpi, actualCash, actualUpi, expenseAmount, expenseNote: expenseNote || note },
         notify: {
           target_roles: ['ADMIN'],
-          title: match ? 'EOD Pending Admin Approval' : 'EOD Mismatch — Billing Locked',
+          title: match ? (isResubmit ? 'EOD Resubmitted for Approval' : 'EOD Pending Admin Approval') : 'EOD Mismatch — Review Needed',
           message: match
-            ? `${req.user.name} submitted Day-End Tally for ${targetDate} (Cash ₹${actualCash}, UPI ₹${actualUpi}). Please review & approve.`
-            : `Cash/UPI mismatch on ${targetDate} by ${req.user.name}: Expected ₹${sysCash}/${sysUpi}, Declared ₹${actualCash}/${actualUpi}. Billing locked until Admin review.`,
+            ? `${req.user.name} ${isResubmit ? 'resubmitted' : 'submitted'} Day-End Tally for ${targetDate} (Cash ₹${actualCash}, UPI ₹${actualUpi}${expenseAmount > 0 ? `, Petty Exp ₹${expenseAmount}: ${expenseNote || note}` : ''}). Please review & approve.`
+            : `Cash/UPI mismatch on ${targetDate} by ${req.user.name}: Expected ₹${sysCash}/${sysUpi}, Declared ₹${actualCash}/${actualUpi}${expenseAmount > 0 ? ` + Exp ₹${expenseAmount}` : ''}${finalNote ? ` (${finalNote})` : ''}.`,
           type: match ? 'ALERT' : 'SECURITY',
           ref_doc: savedId
         }
       });
 
-      return { id: savedId, status, expected_cash: sysCash, expected_upi: sysUpi };
+      return { id: savedId, status, expected_cash: sysCash, expected_upi: sysUpi, expense_amount: expenseAmount };
     });
 
     res.json({ ok: true, closing });
@@ -1452,7 +1508,8 @@ erpRouter.post('/day-closings', requireAuth, requirePermission('submit_eod'), as
 async function handleClosingReview(req, res, next) {
   try {
     const decision = String(req.body?.decision || 'APPROVE').toUpperCase();
-    const isReject = decision === 'REJECT';
+    const isReject = decision === 'REJECT' || decision === 'SEND_BACK' || decision === 'UNLOCK';
+    const adminRemark = String(req.body?.reason || req.body?.admin_note || '').trim();
     await withTx(async client => {
       const dcRes = await client.query('SELECT * FROM day_closings WHERE id = $1 FOR UPDATE', [req.params.id]);
       const dc = dcRes.rows[0];
@@ -1466,8 +1523,8 @@ async function handleClosingReview(req, res, next) {
 
       const nextStatus = isReject ? 'REJECTED' : 'RECONCILED';
       const nextNote = isReject
-        ? `Returned by Admin (${req.user.name}) for Operator re-entry`
-        : `${dc.note || 'Tally'} — Approved by ${req.user.name}`;
+        ? `Returned by Admin (${req.user.name})${adminRemark ? `: ${adminRemark}` : ' for Operator re-entry'}`
+        : `${dc.note || 'Tally'} — Approved by ${req.user.name}${adminRemark ? ` (${adminRemark})` : ''}`;
 
       await client.query(
         'UPDATE day_closings SET status = $1, reviewed_by = $2, note = $3, updated_at = NOW() WHERE id = $4',
@@ -1483,13 +1540,13 @@ async function handleClosingReview(req, res, next) {
         severity: dc.status === 'MISMATCHED' || isReject ? 'CRITICAL' : 'WARN',
         before_state: `Closing ${dc.business_date} awaiting review`,
         after_state: isReject ? `Returned to Operator for re-entry` : `Approved Day-End Cash & UPI Tally`,
-        before_json: { status: dc.status, expected_cash: dc.expected_cash, actual_cash: dc.actual_cash },
-        after_json: { status: nextStatus, reviewed_by: req.user.id },
+        before_json: { status: dc.status, expected_cash: dc.expected_cash, actual_cash: dc.actual_cash, expense_amount: dc.expense_amount || 0 },
+        after_json: { status: nextStatus, reviewed_by: req.user.id, admin_remark: adminRemark },
         notify: {
           target_roles: ['ADMIN', 'OPERATOR'],
           title: isReject ? 'EOD Returned for Re-Entry' : 'EOD Approved by Admin',
           message: isReject
-            ? `Admin (${req.user.name}) returned Day-End Closing (${dc.business_date}) so Operator can re-enter the physical count.`
+            ? `Admin (${req.user.name}) returned Day-End Closing (${dc.business_date})${adminRemark ? ` — "${adminRemark}"` : ''} so Operator can re-submit the physical count.`
             : `Day-End Closing (${dc.business_date}) for Cash ₹${dc.actual_cash ?? 0} & UPI ₹${dc.actual_upi ?? 0} was approved by ${req.user.name}.`,
           type: 'EOD',
           ref_doc: dc.id
@@ -1664,10 +1721,11 @@ erpRouter.post('/parties', requireAuth, requirePermission('manage_parties'), asy
       const opening = round2(openingNum);
       const scope = req.user.panel_scope === 'RETAIL' ? 'RETAIL' : (p.panel_scope || 'WHOLESALE');
       const stInfo = await resolveMasterState(client, p.state, p.stateCode || p.state_code, gstin);
+      const dlExp = String(p.dlExpiry || addDays(getTodayStr(), 365));
       await client.query(
         `INSERT INTO parties (id, shop_id, panel_scope, name, type, mobile, state, state_code, gstin, dl_no, dl_expiry, opening_balance, current_balance)
          VALUES ($1,'SHOP-1',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)`,
-        [id, scope, name, p.type, mobile, stInfo.state, stInfo.stateCode, gstin, dlNo, String(p.dlExpiry || addDays(getTodayStr(), 365)), opening]
+        [id, scope, name, p.type, mobile, stInfo.state, stInfo.stateCode, gstin, dlNo, dlExp, opening]
       );
       await writeAuditAndNotify(client, {
         user: req.user,
@@ -1680,7 +1738,21 @@ erpRouter.post('/parties', requireAuth, requirePermission('manage_parties'), asy
         after_state: `Added ${p.type}: ${name} (${stInfo.state})`,
         after_json: { id, name, type: p.type, mobile, state: stInfo.state, state_code: stInfo.stateCode, gstin, dlNo }
       });
-      return { id, name, state: stInfo.state, stateCode: stInfo.stateCode };
+      return {
+        id,
+        shop_id: 'SHOP-1',
+        panel_scope: scope,
+        name,
+        type: p.type,
+        mobile,
+        state: stInfo.state,
+        stateCode: stInfo.stateCode,
+        gstin,
+        dlNo,
+        dlExpiry: dlExp,
+        openingBalance: opening,
+        currentBalance: opening
+      };
     });
     res.status(201).json({ party });
   } catch (err) {
@@ -1691,7 +1763,7 @@ erpRouter.post('/parties', requireAuth, requirePermission('manage_parties'), asy
 erpRouter.put('/parties/:id', requireAuth, requirePermission('manage_parties'), async (req, res, next) => {
   try {
     const p = req.body || {};
-    await withTx(async client => {
+    const updatedParty = await withTx(async client => {
       const curRes = await client.query('SELECT * FROM parties WHERE id = $1 FOR UPDATE', [req.params.id]);
       const cur = curRes.rows[0];
       if (!cur) throw Object.assign(new Error('Party not found.'), { status: 404 });
@@ -1700,6 +1772,7 @@ erpRouter.put('/parties/:id', requireAuth, requirePermission('manage_parties'), 
       const nextMobile = String(p.mobile ?? cur.mobile).trim();
       const gstin = String(p.gstin ?? cur.gstin).trim().toUpperCase();
       const nextDlNo = cleanText(p.dlNo ?? cur.dl_no);
+      const nextDlExpiry = String(p.dlExpiry ?? cur.dl_expiry);
       const valErr =
         validateBusinessName(nextName, 'Party name') ||
         validateMobile(nextMobile) ||
@@ -1717,7 +1790,7 @@ erpRouter.put('/parties/:id', requireAuth, requirePermission('manage_parties'), 
         `UPDATE parties
          SET name=$1, mobile=$2, state=$3, state_code=$4, gstin=$5, dl_no=$6, dl_expiry=$7, opening_balance=$8
          WHERE id=$9`,
-        [nextName, nextMobile, stInfo.state, stInfo.stateCode, gstin, nextDlNo, String(p.dlExpiry ?? cur.dl_expiry), opening, cur.id]
+        [nextName, nextMobile, stInfo.state, stInfo.stateCode, gstin, nextDlNo, nextDlExpiry, opening, cur.id]
       );
       const newBal = await recalcPartySql(client, cur.id);
 
@@ -1733,8 +1806,23 @@ erpRouter.put('/parties/:id', requireAuth, requirePermission('manage_parties'), 
         before_json: cur,
         after_json: { ...p, name: nextName, mobile: nextMobile, dlNo: nextDlNo, current_balance: newBal }
       });
+      return {
+        id: cur.id,
+        shop_id: cur.shop_id,
+        panel_scope: cur.panel_scope,
+        name: nextName,
+        type: cur.type,
+        mobile: nextMobile,
+        state: stInfo.state,
+        stateCode: stInfo.stateCode,
+        gstin,
+        dlNo: nextDlNo,
+        dlExpiry: nextDlExpiry,
+        openingBalance: opening,
+        currentBalance: newBal
+      };
     });
-    res.json({ ok: true });
+    res.json({ ok: true, party: updatedParty });
   } catch (err) {
     next(err);
   }
@@ -1752,15 +1840,19 @@ erpRouter.post('/payments', requireAuth, requirePermission('manage_parties'), as
       const party = partyRes.rows[0];
       if (!party) throw Object.assign(new Error('Party not found.'), { status: 404 });
 
+      const today = getTodayStr();
+      const { activeDate } = await resolveBusinessDateForTx(client, party.shop_id, today, req.user.role);
+
       const payNum = await nextCounter(client, party.shop_id, 'pay', 301);
       const payRef = `PAY-${payNum}`;
       const dir = p.direction === 'pay' ? 'pay' : 'receive';
       const mode = p.mode || 'UPI';
+      const payNote = formatPayDetailsNote(mode, p.payDetails, p.note || '');
 
       await client.query(
         `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-        [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, party.shop_id, party.panel_scope, party.id, getTodayStr(), payRef, `${dir === 'receive' ? 'Payment Received' : 'Payment Paid'} (${mode})`, dir === 'pay' ? amt : 0, dir === 'receive' ? amt : 0, mode, String(p.note || '').trim(), req.user.id]
+        [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, party.shop_id, party.panel_scope, party.id, activeDate, payRef, `${dir === 'receive' ? 'Payment Received' : 'Payment Paid'} (${mode})`, dir === 'pay' ? amt : 0, dir === 'receive' ? amt : 0, mode, payNote, req.user.id]
       );
       await recalcPartySql(client, party.id);
 
@@ -1773,8 +1865,8 @@ erpRouter.post('/payments', requireAuth, requirePermission('manage_parties'), as
         entity_id: payRef,
         severity: 'WARN',
         before_state: party.name,
-        after_state: `${dir === 'receive' ? 'Received' : 'Paid'} ₹${amt.toFixed(2)} via ${mode} (${payRef})`,
-        after_json: { ref: payRef, party: party.name, direction: dir, amount: amt, mode }
+        after_state: `${dir === 'receive' ? 'Received' : 'Paid'} ₹${amt.toFixed(2)} via ${mode} (${payRef})${payNote ? ` · ${payNote}` : ''}`,
+        after_json: { ref: payRef, party: party.name, direction: dir, amount: amt, mode, payDetails: p.payDetails || null, business_date: activeDate }
       });
 
       return payRef;

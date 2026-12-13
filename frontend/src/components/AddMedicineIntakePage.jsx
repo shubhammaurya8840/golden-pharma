@@ -95,9 +95,20 @@ export default function AddMedicineIntakePage({
 
   useEffect(() => {
     if (mastersEpoch > 0) {
+      const dbSups = (db.parties || []).filter(p => p.type === 'Supplier');
+      if (dbSups.length > 0) {
+        setMasters(prev => {
+          const map = new Map((prev.suppliers || []).map(s => [s.id, s]));
+          for (const s of dbSups) map.set(s.id, s);
+          return { ...prev, suppliers: [...map.values()].sort((a, b) => a.name.localeCompare(b.name)) };
+        });
+      }
+      if (lastAddedSupplierId) {
+        setSupplierId(lastAddedSupplierId);
+      }
       loadMasters(lastAddedSupplierId);
     }
-  }, [mastersEpoch, lastAddedSupplierId]);
+  }, [mastersEpoch, lastAddedSupplierId, db.parties]);
 
   const existingMedNameSet = useMemo(
     () => new Set((masters.existingMedicines || []).map(m => String(m.name || '').trim().toLowerCase())),

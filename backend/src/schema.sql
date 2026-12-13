@@ -305,6 +305,8 @@ CREATE TABLE IF NOT EXISTS day_closings (
   status TEXT NOT NULL CHECK (status IN ('PENDING', 'MISMATCHED', 'RECONCILED', 'REJECTED')),
   closed_by TEXT,
   reviewed_by TEXT,
+  expense_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  expense_note TEXT NOT NULL DEFAULT '',
   note TEXT DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (shop_id, business_date)

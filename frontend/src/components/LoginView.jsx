@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { apiRequest } from '../utils/api';
+import PasswordInput from './PasswordInput';
 
 export default function LoginView({ onLogin }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -66,27 +66,14 @@ export default function LoginView({ onLogin }) {
 
           <div className="field">
             <label className="label" htmlFor="gp-pass">Password</label>
-            <div style={{ position: 'relative' }}>
-              <input
-                id="gp-pass"
-                type={showPw ? 'text' : 'password'}
-                className="input"
-                placeholder="Enter password"
-                style={{ paddingRight: 58 }}
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                autoComplete="current-password"
-                required
-              />
-              <button
-                type="button"
-                className="btn-link"
-                onClick={() => setShowPw(v => !v)}
-                style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--ink-3)' }}
-              >
-                {showPw ? 'Hide' : 'Show'}
-              </button>
-            </div>
+            <PasswordInput
+              id="gp-pass"
+              placeholder="Enter password"
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              autoComplete="current-password"
+              required
+            />
           </div>
 
           <button type="submit" className="btn btn-primary btn--full" style={{ marginTop: 6 }} disabled={loading}>

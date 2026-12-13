@@ -17,6 +17,19 @@ import {
 import { hasPerm } from '../utils/permissions';
 import { blockNonNumericKey } from '../utils/validation';
 import PaginationBar, { usePagination } from './PaginationBar';
+import PaymentModeDetails, { EMPTY_PAY_DETAILS, PAYMENT_MODE_OPTIONS } from './PaymentModeDetails';
+
+const RECENT_MEDS_KEY = 'gp_recent_sale_meds';
+
+function readRecentMedIds() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = JSON.parse(window.localStorage.getItem(RECENT_MEDS_KEY) || '[]');
+    return Array.isArray(raw) ? raw.slice(0, 6) : [];
+  } catch (_) {
+    return [];
+  }
+}
 
 export default function SalesBillPage({
   db,
@@ -24,6 +37,9 @@ export default function SalesBillPage({
   user,
   isDayEndLocked,
   pendingLockReason,
+  postEodInfo,
+  lastAddedCustomerId = '',
+  partiesEpoch = 0,
   onNavigate,
   onSaveSale,
   onQueryChange,
@@ -44,11 +60,21 @@ export default function SalesBillPage({
   const [partyId, setPartyId] = useState(customers[0]?.id || '');
   const [search, setSearch] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [recentMedIds, setRecentMedIds] = useState(() => readRecentMedIds());
   const [items, setItems] = useState([]);
   const [receivedNow, setReceivedNow] = useState(0);
   const [payMode, setPayMode] = useState('UPI');
+  const [payDetails, setPayDetails] = useState(EMPTY_PAY_DETAILS);
   const searchRef = useRef(null);
   const histSearchTimerRef = useRef(null);
+
+  React.useEffect(() => {
+    if (partiesEpoch > 0 && lastAddedCustomerId && customers.some(c => c.id === lastAddedCustomerId)) {
+      setPartyId(lastAddedCustomerId);
+    } else if ((!partyId || !customers.some(c => c.id === partyId)) && customers[0]?.id) {
+      setPartyId(customers[0].id);
+    }
+  }, [partiesEpoch, lastAddedCustomerId, customers]);
 
   const srvMode = Boolean(onQueryChange && db.pagination?.sales);
   const histQ = histSearch.trim().toLowerCase();
@@ -105,19 +131,51 @@ export default function SalesBillPage({
   const dlExpired = selectedCustomer ? isDLExpired(selectedCustomer.dlExpiry) : true;
   const isIGST = selectedCustomer ? selectedCustomer.stateCode !== activeShop.stateCode : false;
 
+  const frequentMedIds = useMemo(() => {
+    if (Array.isArray(db.frequentMedIds) && db.frequentMedIds.length > 0) return db.frequentMedIds;
+    const counts = new Map();
+    for (const inv of shopInvoices) {
+      if (inv.status === 'REVERSED') continue;
+      for (const it of inv.items || []) {
+        counts.set(it.medicine_id, (counts.get(it.medicine_id) || 0) + (Number(it.base_qty) || 1));
+      }
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id).slice(0, 8);
+  }, [db.frequentMedIds, shopInvoices]);
+
   const searchMatches = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return db.medicines.slice(0, 10);
-    return db.medicines.filter(m =>
-      m.name.toLowerCase().includes(q) ||
-      m.brand.toLowerCase().includes(q) ||
-      m.rack_id.toLowerCase().includes(q) ||
-      (m.barcode && m.barcode.toLowerCase().includes(q)) ||
-      db.batches.some(
-        b => b.shop_id === activeShop.shop_id && b.medicine_id === m.id && b.carton_barcode?.toLowerCase().includes(q)
+    if (!q) {
+      const seen = new Set();
+      const picks = [];
+      const pushMed = (m, tag) => {
+        if (!m || seen.has(m.id)) return;
+        const hasStock = Boolean(getFEFOBatch(db.batches, activeShop.shop_id, m.id));
+        if (!hasStock) return;
+        seen.add(m.id);
+        picks.push({ med: m, tag });
+      };
+      for (const id of recentMedIds) pushMed(db.medicines.find(m => m.id === id), 'Recent');
+      for (const id of frequentMedIds) pushMed(db.medicines.find(m => m.id === id), 'Frequent');
+      for (const m of db.medicines) {
+        if (picks.length >= 6) break;
+        pushMed(m, '');
+      }
+      return picks.slice(0, 6);
+    }
+    return db.medicines
+      .filter(m =>
+        m.name.toLowerCase().includes(q) ||
+        m.brand.toLowerCase().includes(q) ||
+        m.rack_id.toLowerCase().includes(q) ||
+        (m.barcode && m.barcode.toLowerCase().includes(q)) ||
+        db.batches.some(
+          b => b.shop_id === activeShop.shop_id && b.medicine_id === m.id && b.carton_barcode?.toLowerCase().includes(q)
+        )
       )
-    );
-  }, [search, db.medicines, db.batches, activeShop.shop_id]);
+      .slice(0, 15)
+      .map(med => ({ med, tag: '' }));
+  }, [search, db.medicines, db.batches, activeShop.shop_id, recentMedIds, frequentMedIds]);
 
   const calcLines = useMemo(() => {
     let subtotal = 0;
@@ -223,6 +281,16 @@ export default function SalesBillPage({
       ]);
     }
 
+    setRecentMedIds(prev => {
+      const nextRecent = [med.id, ...prev.filter(id => id !== med.id)].slice(0, 6);
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(RECENT_MEDS_KEY, JSON.stringify(nextRecent));
+        }
+      } catch (_) {}
+      return nextRecent;
+    });
+
     setSearch('');
     setDropdownOpen(false);
     searchRef.current?.focus();
@@ -286,6 +354,7 @@ export default function SalesBillPage({
         total: calcLines.grandTotal,
         paid: round2(Math.min(calcLines.grandTotal, Math.max(0, Number(receivedNow) || 0))),
         payMode,
+        payDetails: payMode === 'Cash' ? null : payDetails,
         items: calcLines.mapped.map(l => ({
           medicine_id: l.medicine_id,
           medicine_name: l.med.name,
@@ -309,6 +378,7 @@ export default function SalesBillPage({
       onSaveSale(invPayload, deductions);
       setItems([]);
       setReceivedNow(0);
+      setPayDetails(EMPTY_PAY_DETAILS);
     } catch (err) {
       onToast(err.message, 'err');
     }
@@ -420,7 +490,7 @@ export default function SalesBillPage({
       ) : (
         <>
           {/* Strict Day-End Lock Guard */}
-          {isDayEndLocked && (
+          {isDayEndLocked ? (
         <div className="notice notice--danger">
           <div>
             <strong>Billing Locked (Day-End Rule):</strong> {pendingLockReason}
@@ -428,6 +498,12 @@ export default function SalesBillPage({
           <button type="button" className="btn btn-danger-tint btn--sm" onClick={() => onNavigate('closings')}>
             Open Day-End Closing
           </button>
+        </div>
+      ) : postEodInfo?.postEodMode && (
+        <div className="notice notice--info">
+          <div>
+            <strong>Post-EOD Next Day Mode:</strong> Today&apos;s Day-End is already <strong>{postEodInfo.todayClosingStatus}</strong>. Any bill created now will automatically count in Next Business Day (<span className="mono date-nowrap">{fmtDate(postEodInfo.postEodDate)}</span>).
+          </div>
         </div>
       )}
 
@@ -508,17 +584,22 @@ export default function SalesBillPage({
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     if (!tryAddByScan(search) && searchMatches.length > 0) {
-                      addMedicine(searchMatches[0].id);
+                      addMedicine(searchMatches[0].med.id);
                     }
                   }
                 }}
               />
               {dropdownOpen && (
                 <div className="search-menu">
+                  {!search.trim() && searchMatches.length > 0 && (
+                    <div style={{ padding: '6px 12px', fontSize: 11, fontWeight: 600, color: 'var(--ink-3)', borderBottom: '1px solid var(--line-subtle)' }}>
+                      Quick Pick — Recent &amp; Frequent Medicines
+                    </div>
+                  )}
                   {searchMatches.length === 0 ? (
                     <div style={{ padding: '10px 12px', fontSize: 12 }} className="muted">No matching medicine found.</div>
                   ) : (
-                    searchMatches.map(m => {
+                    searchMatches.map(({ med: m, tag }) => {
                       const fefo = getFEFOBatch(db.batches, activeShop.shop_id, m.id);
                       const fefoBase = fefo ? getBatchTotalBase(fefo, m) : 0;
                       return (
@@ -529,7 +610,10 @@ export default function SalesBillPage({
                           onMouseDown={e => { e.preventDefault(); addMedicine(m.id); }}
                         >
                           <div>
-                            <div className="cell-title">{m.name}</div>
+                            <div className="cell-title">
+                              {m.name}{' '}
+                              {tag && <span className={`badge ${tag === 'Recent' ? 'badge--accent' : 'badge--neutral'}`} style={{ marginLeft: 4 }}>{tag}</span>}
+                            </div>
                             <div className="cell-sub mono">
                               {m.rack_id} · 1 Ctn = {m.strips_per_box} Str
                             </div>
@@ -778,13 +862,21 @@ export default function SalesBillPage({
               </div>
               <div>
                 <label className="label">Mode</label>
-                <select className="select select--sm" value={payMode} onChange={e => setPayMode(e.target.value)}>
-                  <option>UPI</option>
-                  <option>Cash</option>
-                  <option>Bank</option>
+                <select
+                  className="select select--sm"
+                  value={payMode}
+                  onChange={e => {
+                    setPayMode(e.target.value);
+                    setPayDetails(EMPTY_PAY_DETAILS);
+                  }}
+                >
+                  {PAYMENT_MODE_OPTIONS.map(m => (
+                    <option key={m.value} value={m.value}>{m.label}</option>
+                  ))}
                 </select>
               </div>
             </div>
+            <PaymentModeDetails mode={payMode} details={payDetails} onChange={setPayDetails} compact />
             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--line-subtle)', fontSize: 12.5 }}>
               <span className="secondary">Added to Customer Khata (Due 15d)</span>
               <strong className="num">{fmtINR(calcLines.balanceToKhata)}</strong>

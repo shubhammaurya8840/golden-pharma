@@ -108,13 +108,23 @@ async function attachPurchaseItems(purchases) {
 
 export async function loadSessionMeta(user) {
   const today = getTodayStr();
-  const [lockRes, unreadRes] = await Promise.all([
+  const nextDay = addDays(today, 1);
+  const isAdminUser = user?.role === 'ADMIN';
+  const [lockRes, todayDcRes, unreadRes] = await Promise.all([
+    isAdminUser
+      ? Promise.resolve({ rows: [] })
+      : query(
+          `SELECT business_date, status
+           FROM day_closings
+           WHERE shop_id = 'SHOP-1'
+             AND business_date <= $1 AND status = 'MISMATCHED'
+           ORDER BY business_date ASC LIMIT 1`,
+          [today]
+        ),
     query(
       `SELECT business_date, status
        FROM day_closings
-       WHERE shop_id = 'SHOP-1'
-         AND ((business_date < $1 AND status IN ('PENDING', 'MISMATCHED')) OR (business_date = $1 AND status = 'MISMATCHED'))
-       ORDER BY business_date ASC LIMIT 1`,
+       WHERE shop_id = 'SHOP-1' AND business_date = $1 LIMIT 1`,
       [today]
     ),
     query(
@@ -126,10 +136,26 @@ export async function loadSessionMeta(user) {
   ]);
 
   const lockRow = lockRes.rows[0] || null;
+  const todayDc = todayDcRes.rows[0] || null;
+  const postEodMode = Boolean(todayDc && ['PENDING', 'RECONCILED', 'MISMATCHED'].includes(todayDc.status));
   return {
     dayEndLock: lockRow
-      ? { locked: true, business_date: lockRow.business_date, status: lockRow.status }
-      : { locked: false, business_date: null, status: null },
+      ? {
+          locked: true,
+          business_date: lockRow.business_date,
+          status: lockRow.status,
+          postEodMode,
+          postEodDate: nextDay,
+          todayClosingStatus: todayDc?.status || null
+        }
+      : {
+          locked: false,
+          business_date: null,
+          status: null,
+          postEodMode,
+          postEodDate: nextDay,
+          todayClosingStatus: todayDc?.status || null
+        },
     unreadNotifCount: Number(unreadRes.rows[0]?.c || 0)
   };
 }
@@ -331,9 +357,18 @@ export async function loadSalesSlice(user, qParams) {
   }
   const invSqlWhere = invWhere.join(' AND ');
 
-  const [medRes, batchRes, cntRes, invRes] = await Promise.all([
+  const [medRes, batchRes, freqRes, cntRes, invRes] = await Promise.all([
     query('SELECT * FROM medicines WHERE is_active = TRUE ORDER BY name ASC'),
     query("SELECT * FROM batches WHERE shop_id = 'SHOP-1' AND (sealed_cartons > 0 OR open_base_qty > 0) ORDER BY expiry_date ASC"),
+    query(
+      `SELECT si.medicine_id
+       FROM sales_invoice_items si
+       JOIN sales_invoices s ON s.id = si.invoice_id
+       WHERE s.shop_id = 'SHOP-1' AND s.status = 'POSTED'
+       GROUP BY si.medicine_id
+       ORDER BY SUM(si.base_qty) DESC, COUNT(*) DESC
+       LIMIT 10`
+    ),
     query(`SELECT COUNT(*)::int AS c FROM sales_invoices WHERE ${invSqlWhere}`, invParams),
     query(
       `SELECT * FROM sales_invoices WHERE ${invSqlWhere} ORDER BY created_at DESC, id DESC LIMIT $${invParams.length + 1} OFFSET $${invParams.length + 2}`,
@@ -349,6 +384,7 @@ export async function loadSalesSlice(user, qParams) {
     parties: custRes.rows.map(mapPartyRow),
     medicines: medRes.rows.map(mapMedRow),
     batches: batchRes.rows.map(b => sanitizeBatchForUser(b, user)),
+    frequentMedIds: freqRes.rows.map(r => r.medicine_id),
     sales_invoices: salesInvoices,
     pagination: { sales: pg }
   };
@@ -785,51 +821,100 @@ export async function loadPartiesSlice(user, qParams) {
 export async function loadClosingsSlice(user, qParams) {
   const { page, limit, offset } = parsePageParams(qParams, 10);
   const today = getTodayStr();
+  const tomorrow = addDays(today, 1);
+  const canViewCost = user.role === 'SUPERADMIN' || user.role === 'ADMIN' || hasPerm(user, 'view_purchase_cost');
 
-  const [todaySalesRes, priorOrTodayDcRes, dcCntRes, dcRes, crCntRes, crRes, qrnCntRes, qrnRes, medRes] = await Promise.all([
+  const [
+    priorOrTodayDcRes,
+    dcCntRes,
+    dcRes,
+    crCntRes,
+    crRes,
+    qrnCntRes,
+    qrnRes,
+    medRes,
+    overallSalesRes,
+    overallColRes,
+    overallPurRes,
+    nextDaySalesRes
+  ] = await Promise.all([
     query(
-      `SELECT COUNT(*)::int AS cnt,
-              COALESCE(SUM(total), 0)::numeric AS billed_total,
-              COALESCE(SUM(paid), 0)::numeric AS paid_at_billing
-       FROM sales_invoices WHERE shop_id = 'SHOP-1' AND status = 'POSTED' AND date = $1`,
+      "SELECT * FROM day_closings WHERE shop_id = 'SHOP-1' AND (business_date = $1 OR status IN ('PENDING', 'MISMATCHED', 'REJECTED')) ORDER BY business_date ASC",
       [today]
     ),
-    query("SELECT * FROM day_closings WHERE shop_id = 'SHOP-1' AND (business_date = $1 OR status IN ('PENDING', 'MISMATCHED')) ORDER BY business_date ASC", [today]),
     query("SELECT COUNT(*)::int AS c FROM day_closings WHERE shop_id = 'SHOP-1'"),
     query("SELECT * FROM day_closings WHERE shop_id = 'SHOP-1' ORDER BY business_date DESC LIMIT $1 OFFSET $2", [limit, offset]),
     query("SELECT COUNT(*)::int AS c FROM cancel_requests WHERE shop_id = 'SHOP-1'"),
     query("SELECT * FROM cancel_requests WHERE shop_id = 'SHOP-1' ORDER BY created_at DESC LIMIT $1 OFFSET $2", [limit, offset]),
     query("SELECT COUNT(*)::int AS c FROM quarantine_items WHERE shop_id = 'SHOP-1'"),
     query("SELECT * FROM quarantine_items WHERE shop_id = 'SHOP-1' ORDER BY id DESC LIMIT $1 OFFSET $2", [limit, offset]),
-    query('SELECT * FROM medicines WHERE is_active = TRUE')
+    query('SELECT * FROM medicines WHERE is_active = TRUE'),
+    query(
+      `SELECT COUNT(*)::int AS total_bills,
+              COALESCE(SUM(total), 0)::numeric AS total_revenue,
+              COALESCE(SUM(CASE WHEN date = $1 THEN total ELSE 0 END), 0)::numeric AS today_revenue
+       FROM sales_invoices WHERE shop_id = 'SHOP-1' AND status = 'POSTED'`,
+      [today]
+    ),
+    query(
+      `SELECT COALESCE(SUM(pl.credit), 0)::numeric AS total_collected,
+              COALESCE(SUM(CASE WHEN pl.date = $1 THEN pl.credit ELSE 0 END), 0)::numeric AS today_collected
+       FROM party_ledger pl
+       JOIN parties p ON p.id = pl.party_id
+       WHERE pl.shop_id = 'SHOP-1' AND p.type = 'Customer' AND pl.mode IN ('Cash', 'UPI', 'Bank', 'Cheque')`,
+      [today]
+    ),
+    query(
+      `SELECT COUNT(*)::int AS pur_bills,
+              COALESCE(SUM(total), 0)::numeric AS total_stock_inward,
+              COALESCE(SUM(CASE WHEN date = $1 THEN total ELSE 0 END), 0)::numeric AS today_stock_inward,
+              COUNT(*) FILTER (WHERE date = $1)::int AS today_pur_bills
+       FROM purchases WHERE shop_id = 'SHOP-1'`,
+      [today]
+    ),
+    query(
+      `SELECT COUNT(*)::int AS cnt, COALESCE(SUM(total), 0)::numeric AS total_val
+       FROM sales_invoices WHERE shop_id = 'SHOP-1' AND status = 'POSTED' AND date = $1`,
+      [tomorrow]
+    )
   ]);
 
   const activeList = priorOrTodayDcRes.rows;
-  const pendingPrior = activeList.find(c => c.business_date < today && (c.status === 'PENDING' || c.status === 'MISMATCHED'));
-  const todayClosing = activeList.find(c => c.business_date === today);
+  const todayClosing = activeList.find(c => c.business_date === today) || null;
+  const isTodayReconciled = Boolean(todayClosing && todayClosing.status === 'RECONCILED');
+
+  const todaySalesRes = isTodayReconciled
+    ? await query(
+        `SELECT COUNT(*)::int AS cnt,
+                COALESCE(SUM(total), 0)::numeric AS billed_total,
+                COALESCE(SUM(paid), 0)::numeric AS paid_at_billing
+         FROM sales_invoices WHERE shop_id = 'SHOP-1' AND status = 'POSTED' AND date = $1 AND created_at > $2`,
+        [today, todayClosing.updated_at]
+      )
+    : await query(
+        `SELECT COUNT(*)::int AS cnt,
+                COALESCE(SUM(total), 0)::numeric AS billed_total,
+                COALESCE(SUM(paid), 0)::numeric AS paid_at_billing
+         FROM sales_invoices WHERE shop_id = 'SHOP-1' AND status = 'POSTED' AND date = $1`,
+        [today]
+      );
 
   let sysCash = 0;
   let sysUpi = 0;
-  if (pendingPrior) {
-    sysCash = Number(pendingPrior.expected_cash || 0);
-    sysUpi = Number(pendingPrior.expected_upi || 0);
-  } else {
-    const isReconciled = todayClosing && todayClosing.status === 'RECONCILED';
-    const ledgerRes = isReconciled
-      ? await query(
-          `SELECT mode, COALESCE(SUM(credit - debit), 0)::numeric AS net
-           FROM party_ledger WHERE shop_id = 'SHOP-1' AND date = $1 AND mode IN ('Cash', 'UPI') AND created_at > $2 GROUP BY mode`,
-          [today, todayClosing.updated_at]
-        )
-      : await query(
-          `SELECT mode, COALESCE(SUM(credit - debit), 0)::numeric AS net
-           FROM party_ledger WHERE shop_id = 'SHOP-1' AND date = $1 AND mode IN ('Cash', 'UPI') GROUP BY mode`,
-          [today]
-        );
-    for (const r of ledgerRes.rows) {
-      if (r.mode === 'Cash') sysCash = Math.max(0, round2(Number(r.net)));
-      if (r.mode === 'UPI') sysUpi = Math.max(0, round2(Number(r.net)));
-    }
+  const ledgerRes = isTodayReconciled
+    ? await query(
+        `SELECT mode, COALESCE(SUM(credit - debit), 0)::numeric AS net
+         FROM party_ledger WHERE shop_id = 'SHOP-1' AND date = $1 AND mode IN ('Cash', 'UPI') AND created_at > $2 GROUP BY mode`,
+        [today, todayClosing.updated_at]
+      )
+    : await query(
+        `SELECT mode, COALESCE(SUM(credit - debit), 0)::numeric AS net
+         FROM party_ledger WHERE shop_id = 'SHOP-1' AND date = $1 AND mode IN ('Cash', 'UPI') GROUP BY mode`,
+        [today]
+      );
+  for (const r of ledgerRes.rows) {
+    if (r.mode === 'Cash') sysCash = Math.max(0, round2(Number(r.net)));
+    if (r.mode === 'UPI') sysUpi = Math.max(0, round2(Number(r.net)));
   }
 
   const ts = todaySalesRes.rows[0] || {};
@@ -841,7 +926,9 @@ export async function loadClosingsSlice(user, qParams) {
     expected_cash: Number(dc.expected_cash),
     expected_upi: Number(dc.expected_upi),
     actual_cash: dc.actual_cash === null ? null : Number(dc.actual_cash),
-    actual_upi: dc.actual_upi === null ? null : Number(dc.actual_upi)
+    actual_upi: dc.actual_upi === null ? null : Number(dc.actual_upi),
+    expense_amount: Number(dc.expense_amount || 0),
+    expense_note: dc.expense_note || ''
   });
 
   const pendingCountsRes = await query(
@@ -851,6 +938,11 @@ export async function loadClosingsSlice(user, qParams) {
        (SELECT COUNT(*)::int FROM day_closings WHERE shop_id = 'SHOP-1' AND status IN ('PENDING', 'MISMATCHED')) AS dc_p`
   );
 
+  const os = overallSalesRes.rows[0] || {};
+  const oc = overallColRes.rows[0] || {};
+  const op = overallPurRes.rows[0] || {};
+  const nd = nextDaySalesRes.rows[0] || {};
+
   return {
     closingSummary: {
       todaySalesCount: Number(ts.cnt || 0),
@@ -859,7 +951,22 @@ export async function loadClosingsSlice(user, qParams) {
       todayCreditSales: round2(Math.max(0, billed - paidAtBill)),
       expectedCash: sysCash,
       expectedUpi: sysUpi,
-      targetClosing: (pendingPrior || todayClosing) ? mapDc(pendingPrior || todayClosing) : null,
+      nextDayDate: tomorrow,
+      nextDayBillsCount: Number(nd.cnt || 0),
+      nextDayBillsTotal: round2(Number(nd.total_val || 0)),
+      overall: {
+        totalBills: Number(os.total_bills || 0),
+        totalRevenue: round2(Number(os.total_revenue || 0)),
+        todayRevenue: round2(Number(os.today_revenue || 0)),
+        totalCollected: round2(Number(oc.total_collected || 0)),
+        todayCollected: round2(Number(oc.today_collected || 0)),
+        purBillsCount: Number(op.pur_bills || 0),
+        todayPurBillsCount: Number(op.today_pur_bills || 0),
+        totalStockInward: canViewCost ? round2(Number(op.total_stock_inward || 0)) : null,
+        todayStockInward: canViewCost ? round2(Number(op.today_stock_inward || 0)) : null
+      },
+      targetClosing: todayClosing ? mapDc(todayClosing) : null,
+      priorActionClosings: activeList.filter(c => c.business_date < today && ['PENDING', 'MISMATCHED', 'REJECTED'].includes(c.status)).map(mapDc),
       reviewClosings: activeList.filter(c => c.status === 'PENDING' || c.status === 'MISMATCHED').map(mapDc),
       pendingApprovalsTotal:
         Number(pendingCountsRes.rows[0]?.cancel_p || 0) +

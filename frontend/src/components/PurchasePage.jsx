@@ -3,11 +3,14 @@ import { getTodayStr, addDays, daysUntil, fmtDate, fmtINR, round2 } from '../uti
 import { hasPerm } from '../utils/permissions';
 import { blockNonNumericKey } from '../utils/validation';
 import PaginationBar, { usePagination } from './PaginationBar';
+import PaymentModeDetails, { EMPTY_PAY_DETAILS, PAYMENT_MODE_OPTIONS } from './PaymentModeDetails';
 
 export default function PurchasePage({
   db,
   activeShop,
   user,
+  lastAddedSupplierId = '',
+  partiesEpoch = 0,
   onSavePurchase,
   onReceivePendingPO,
   onAddMedicinesBatch,
@@ -31,6 +34,15 @@ export default function PurchasePage({
   const [invDate, setInvDate] = useState(today);
   const [paidNow, setPaidNow] = useState(0);
   const [payMode, setPayMode] = useState('Bank');
+  const [payDetails, setPayDetails] = useState(EMPTY_PAY_DETAILS);
+
+  React.useEffect(() => {
+    if (partiesEpoch > 0 && lastAddedSupplierId && suppliers.some(s => s.id === lastAddedSupplierId)) {
+      setSupplierId(lastAddedSupplierId);
+    } else if ((!supplierId || !suppliers.some(s => s.id === supplierId)) && suppliers[0]?.id) {
+      setSupplierId(suppliers[0].id);
+    }
+  }, [partiesEpoch, lastAddedSupplierId, suppliers]);
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [csvText, setCsvText] = useState(
     'Dolo 650mg Tablet,DL-2612,' + addDays(today, 420) + ',100,80,8,20.50,12\nAzithral 500mg Tablet,AZ-2612,' + addDays(today, 400) + ',50,50,5,82.00,12'
@@ -278,11 +290,13 @@ export default function PurchasePage({
       total: totalBill,
       paid: round2(Math.min(totalBill, Math.max(0, Number(paidNow) || 0))),
       payMode,
+      payDetails: payMode === 'Cash' ? null : payDetails,
       items: computedRows
     });
 
     setRows([]);
     setPaidNow(0);
+    setPayDetails(EMPTY_PAY_DETAILS);
   }
 
   return (
@@ -609,19 +623,29 @@ export default function PurchasePage({
           </div>
 
           <div className="toolbar" style={{ paddingTop: 12, borderTop: '1px solid var(--line-subtle)', alignItems: 'flex-end' }}>
-            <div style={{ display: 'flex', gap: 10 }}>
-              <div style={{ width: 160 }}>
-                <label className="label">Paid Now (₹)</label>
-                <input type="number" min="0" step="0.01" className="input num" value={paidNow} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => setPaidNow(e.target.value)} />
+            <div style={{ flex: '1 1 320px' }}>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ width: 160 }}>
+                  <label className="label">Paid Now (₹)</label>
+                  <input type="number" min="0" step="0.01" className="input num" value={paidNow} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => setPaidNow(e.target.value)} />
+                </div>
+                <div style={{ width: 170 }}>
+                  <label className="label">Mode</label>
+                  <select
+                    className="select"
+                    value={payMode}
+                    onChange={e => {
+                      setPayMode(e.target.value);
+                      setPayDetails(EMPTY_PAY_DETAILS);
+                    }}
+                  >
+                    {PAYMENT_MODE_OPTIONS.map(m => (
+                      <option key={m.value} value={m.value}>{m.label}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
-              <div style={{ width: 120 }}>
-                <label className="label">Mode</label>
-                <select className="select" value={payMode} onChange={e => setPayMode(e.target.value)}>
-                  <option>Bank</option>
-                  <option>UPI</option>
-                  <option>Cash</option>
-                </select>
-              </div>
+              <PaymentModeDetails mode={payMode} details={payDetails} onChange={setPayDetails} />
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginLeft: 'auto', flexWrap: 'wrap' }}>

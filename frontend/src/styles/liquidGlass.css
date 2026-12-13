@@ -920,6 +920,12 @@ table.tbl {
 .pw-input {
   padding-right: 36px;
 }
+.pw-input::-ms-reveal,
+.pw-input::-ms-clear,
+input[type='password']::-ms-reveal,
+input[type='password']::-ms-clear {
+  display: none;
+}
 .pw-eye-btn {
   position: absolute;
   right: 6px;
