@@ -310,15 +310,28 @@ export default function PartiesKhataPage({
             onChange={e => handleSearchChange(e.target.value)}
           />
           {!isSuper && (
-            <button
-              type="button"
-              className="btn btn-primary btn--sm"
-              disabled={!canManageParties}
-              title={canManageParties ? 'Add new party' : 'View only — permission disabled by Super Admin'}
-              onClick={onOpenAddParty}
-            >
-              + Add Party
-            </button>
+            <>
+              <button
+                type="button"
+                className={`btn btn--sm ${filter === 'Supplier' ? 'btn-glass' : 'btn-primary'}`}
+                disabled={!canManageParties}
+                title={canManageParties ? 'Add new customer' : 'View only — permission disabled by Super Admin'}
+                onClick={() => onOpenAddParty('Customer')}
+              >
+                + Add Customer
+              </button>
+              {canSeeSuppliers && (
+                <button
+                  type="button"
+                  className={`btn btn--sm ${filter === 'Supplier' ? 'btn-primary' : 'btn-tint'}`}
+                  disabled={!canManageParties}
+                  title={canManageParties ? 'Add new supplier' : 'View only — permission disabled by Super Admin'}
+                  onClick={() => onOpenAddParty('Supplier')}
+                >
+                  + Add Supplier
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

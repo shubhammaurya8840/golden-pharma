@@ -937,7 +937,9 @@ export default function App() {
                   initialFilter={partiesInitialFilter}
                   onQueryChange={updateViewQuery}
                   onFetchPartyDetail={pid => apiRequest(`/parties/${pid}/detail`)}
-                  onOpenAddParty={() => openPartyModal({ mode: 'add', defaultType: 'Customer', data: null })}
+                  onOpenAddParty={(partyType = 'Customer') =>
+                    openPartyModal({ mode: 'add', defaultType: partyType === 'Supplier' ? 'Supplier' : 'Customer', data: null })
+                  }
                   onOpenEditParty={p => openPartyModal({ mode: 'edit', defaultType: p.type, data: p })}
                   onOpenPayment={openPaymentModal}
                   onOpenDoc={handleOpenDoc}
@@ -1216,8 +1218,8 @@ export default function App() {
 }
 
 function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast }) {
+  const fixedType = partyModal.mode === 'edit' ? partyModal.data.type : (partyModal.defaultType === 'Supplier' ? 'Supplier' : 'Customer');
   const [partyName, setPartyName] = useState(partyModal.data?.name || '');
-  const [partyType, setPartyType] = useState(partyModal.data?.type || partyModal.defaultType);
   const [mobile, setMobile] = useState(partyModal.data?.mobile || '');
   const [stateCode, setStateCode] = useState(partyModal.data?.stateCode || '09');
   const [gstin, setGstin] = useState(partyModal.data?.gstin || '09AAECA1122K1Z1');
@@ -1243,7 +1245,7 @@ function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast 
     const cleanDl = dlNo.trim().replace(/\s+/g, ' ');
 
     const err =
-      validateBusinessName(cleanName, 'Party name') ||
+      validateBusinessName(cleanName, `${fixedType} name`) ||
       validateMobile(cleanMobile) ||
       validateGstin(cleanGstin) ||
       (cleanDl.length < 3 ? 'Drug Licence No. must be at least 3 characters.' : '');
@@ -1266,7 +1268,7 @@ function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast 
     const masterSt = stateList.find(s => s.code === stateCode);
     onSubmit({
       name: cleanName,
-      type: partyModal.mode === 'edit' ? partyModal.data.type : partyType,
+      type: fixedType,
       mobile: cleanMobile,
       stateCode,
       state: masterSt ? masterSt.name : 'Uttar Pradesh',
@@ -1281,7 +1283,7 @@ function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast 
     <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal">
         <div className="modal-head">
-          <h3 className="panel-title">{partyModal.mode === 'edit' ? 'Edit Party & Drug Licence' : `Add New ${partyModal.defaultType}`}</h3>
+          <h3 className="panel-title">{partyModal.mode === 'edit' ? `Edit ${fixedType} & Drug Licence` : `Add New ${fixedType}`}</h3>
           <button type="button" className="btn btn-glass btn--xs" onClick={onClose}>Close</button>
         </div>
         <form onSubmit={handleSubmit}>
@@ -1291,35 +1293,20 @@ function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast 
                 {formErr}
               </div>
             )}
-            <div className="grid-2">
-              <div className="field">
-                <label className="label">Party Name</label>
-                <input
-                  name="partyName"
-                  required
-                  maxLength={100}
-                  className="input"
-                  placeholder="Letters only (no numbers)"
-                  value={partyName}
-                  onChange={e => {
-                    setPartyName(sanitizeBusinessName(e.target.value));
-                    if (formErr) setFormErr('');
-                  }}
-                />
-              </div>
-              <div className="field">
-                <label className="label">Type</label>
-                <select
-                  name="partyType"
-                  className="select"
-                  disabled={partyModal.mode === 'edit'}
-                  value={partyModal.mode === 'edit' ? partyModal.data.type : partyType}
-                  onChange={e => setPartyType(e.target.value)}
-                >
-                  <option value="Customer">Customer</option>
-                  <option value="Supplier">Supplier</option>
-                </select>
-              </div>
+            <div className="field">
+              <label className="label">{fixedType} Name</label>
+              <input
+                name="partyName"
+                required
+                maxLength={100}
+                className="input"
+                placeholder="Letters only (no numbers)"
+                value={partyName}
+                onChange={e => {
+                  setPartyName(sanitizeBusinessName(e.target.value));
+                  if (formErr) setFormErr('');
+                }}
+              />
             </div>
             <div className="grid-3">
               <div className="field">
@@ -1400,7 +1387,7 @@ function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast 
           </div>
           <div className="modal-foot">
             <button type="button" className="btn btn-glass" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Party</button>
+            <button type="submit" className="btn btn-primary">{partyModal.mode === 'edit' ? `Update ${fixedType}` : `Save ${fixedType}`}</button>
           </div>
         </form>
       </div>
