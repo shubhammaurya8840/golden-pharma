@@ -582,15 +582,15 @@ export async function lookupReturnableInvoices(user, qParams) {
        JOIN sales_invoices i ON i.party_id = p.id
        WHERE ${custWhere.join(' AND ')}
        GROUP BY p.id, p.name, p.mobile
-       ORDER BY MAX(i.created_at) DESC, p.name ASC
-       LIMIT 150`,
+       ORDER BY p.name ASC
+       LIMIT 500`,
       custParams
     ),
     query(
       `SELECT * FROM sales_invoices
        WHERE ${invWhere.join(' AND ')}
        ORDER BY created_at DESC, id DESC
-       LIMIT ${partyId ? 60 : 40}`,
+       LIMIT ${partyId ? 200 : 40}`,
       invParams
     )
   ]);

@@ -941,37 +941,6 @@ table.tbl {
   background: rgba(15, 118, 110, 0.08);
 }
 
-.bill-pick-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 230px;
-  overflow-y: auto;
-  padding-right: 2px;
-}
-.bill-pick-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 9px 12px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--line-subtle);
-  background: rgba(255, 255, 255, 0.44);
-  cursor: pointer;
-  transition: border-color 0.15s, background-color 0.15s;
-}
-.bill-pick-row:hover {
-  background: rgba(255, 255, 255, 0.72);
-  border-color: var(--accent-border);
-}
-.bill-pick-row.selected {
-  background: rgba(240, 253, 250, 0.85);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.12);
-}
-
 /* Search Dropdown */
 .search-picker { position: relative; max-width: 520px; }
 .search-menu {
