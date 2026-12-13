@@ -20,7 +20,6 @@ const SESSION_KEY = 'golden_pharma_session_v2';
 
 function emptyDbState() {
   return {
-    shop: SHOPS[0],
     states: [],
     categories: [],
     medicines: [],
@@ -94,7 +93,9 @@ export default function App() {
   const [openDoc, setOpenDoc] = useState(null);
   const [notifOpen, setNotifOpen] = useState(false);
   const sessionEpochRef = React.useRef(0);
-  const mastersLoadedRef = React.useRef(false);
+  const sessionVerifiedRef = React.useRef(false);
+  const statesLoadedRef = React.useRef(false);
+  const categoriesLoadedRef = React.useRef(false);
   const activeTabRef = React.useRef('overview');
   const activeQueryRef = React.useRef(viewQuery);
   activeTabRef.current = tab;
@@ -119,45 +120,89 @@ export default function App() {
     if (!getAuthToken()) return;
     if (!silent) setLoadingState(true);
     try {
-      const needMasters = !mastersLoadedRef.current;
-      // Reports & SuperAdmin pages execute their own dedicated single paginated endpoint
-      const effectiveView = targetTab === 'reports' || targetTab === 'superadmin'
-        ? (needMasters ? 'user' : null)
-        : targetTab;
+      // On hard browser reload (F5), call lightweight /state ONCE to refresh user permissions & lock
+      if (!sessionVerifiedRef.current) {
+        const st = await apiRequest('/state');
+        if (epoch !== sessionEpochRef.current || !getAuthToken()) return;
+        sessionVerifiedRef.current = true;
+        if (st.user) {
+          setUser(prev => {
+            if (!prev || epoch !== sessionEpochRef.current) return null;
+            if (JSON.stringify(prev) === JSON.stringify({ ...prev, ...st.user })) return prev;
+            return { ...prev, ...st.user };
+          });
+        }
+        setDb(prev => ({
+          ...prev,
+          dayEndLock: st.dayEndLock || prev.dayEndLock,
+          unreadNotifCount: st.unreadNotifCount ?? prev.unreadNotifCount
+        }));
+      }
 
-      if (!effectiveView) {
+      // Reports & SuperAdmin pages execute their own dedicated paginated endpoints
+      if (targetTab === 'reports' || targetTab === 'superadmin') {
         setBooted(true);
         if (!silent) setLoadingState(false);
         return;
       }
 
-      const qs = new URLSearchParams();
-      qs.set('view', effectiveView);
-      if (qOpts.subTab) qs.set('subTab', qOpts.subTab);
-      if (qOpts.page) qs.set('page', String(qOpts.page));
-      if (qOpts.limit) qs.set('limit', String(qOpts.limit));
-      if (qOpts.search) qs.set('search', qOpts.search);
-      if (qOpts.filter && qOpts.filter !== 'all') qs.set('filter', qOpts.filter);
-      if (needMasters) qs.set('masters', '1');
+      let path = '/overview';
+      if (targetTab === 'sales') {
+        const qs = new URLSearchParams();
+        if (qOpts.page) qs.set('page', String(qOpts.page));
+        qs.set('limit', String(qOpts.limit || 10));
+        if (qOpts.search) qs.set('search', qOpts.search);
+        path = `/sales?${qs.toString()}`;
+      } else if (targetTab === 'purchase') {
+        const qs = new URLSearchParams();
+        if (qOpts.subTab) qs.set('subTab', qOpts.subTab);
+        if (qOpts.page) qs.set('page', String(qOpts.page));
+        qs.set('limit', String(qOpts.limit || 10));
+        if (qOpts.search) qs.set('search', qOpts.search);
+        path = `/purchase?${qs.toString()}`;
+      } else if (targetTab === 'inventory') {
+        const qs = new URLSearchParams();
+        qs.set('subTab', qOpts.subTab || 'batches');
+        if (qOpts.page) qs.set('page', String(qOpts.page));
+        qs.set('limit', String(qOpts.limit || 12));
+        if (qOpts.search) qs.set('search', qOpts.search);
+        if (qOpts.filter && qOpts.filter !== 'all') qs.set('filter', qOpts.filter);
+        path = `/inventory?${qs.toString()}`;
+      } else if (targetTab === 'returns') {
+        const qs = new URLSearchParams();
+        if (qOpts.subTab) qs.set('subTab', qOpts.subTab);
+        if (qOpts.page) qs.set('page', String(qOpts.page));
+        qs.set('limit', String(qOpts.limit || 10));
+        path = `/returns?${qs.toString()}`;
+      } else if (targetTab === 'parties') {
+        const qs = new URLSearchParams();
+        if (qOpts.filter && qOpts.filter !== 'all') qs.set('filter', qOpts.filter);
+        if (qOpts.page) qs.set('page', String(qOpts.page));
+        qs.set('limit', String(qOpts.limit || 12));
+        if (qOpts.search) qs.set('search', qOpts.search);
+        path = `/parties?${qs.toString()}`;
+      } else if (targetTab === 'closings') {
+        const qs = new URLSearchParams();
+        if (qOpts.subTab) qs.set('subTab', qOpts.subTab);
+        if (qOpts.page) qs.set('page', String(qOpts.page));
+        qs.set('limit', String(qOpts.limit || 10));
+        path = `/closings?${qs.toString()}`;
+      } else if (targetTab === 'users') {
+        const qs = new URLSearchParams();
+        if (qOpts.page) qs.set('page', String(qOpts.page));
+        qs.set('limit', String(qOpts.limit || 25));
+        path = `/users?${qs.toString()}`;
+      }
 
-      const data = await apiRequest(`/state?${qs.toString()}`);
+      const data = await apiRequest(path);
       if (epoch !== sessionEpochRef.current || !getAuthToken()) return;
-
-      if (data.states && data.states.length > 0) mastersLoadedRef.current = true;
       setBooted(true);
 
-      if (data.user) {
-        setUser(prev => {
-          if (!prev || epoch !== sessionEpochRef.current) return null;
-          if (JSON.stringify(prev) === JSON.stringify({ ...prev, ...data.user })) return prev;
-          return { ...prev, ...data.user };
-        });
-      }
       setDb(prev => ({
         ...prev,
         ...data,
-        states: data.states || prev.states,
-        categories: data.categories || prev.categories
+        states: prev.states,
+        categories: prev.categories
       }));
     } catch (err) {
       if (epoch !== sessionEpochRef.current || !getAuthToken()) return;
@@ -189,12 +234,21 @@ export default function App() {
     fetchViewState(tab, viewQuery, { silent: booted });
   }, [user?.id, tab, viewQuery, fetchViewState]);
 
-  function handleLogin(u, token) {
+  function handleLogin(u, token, loginPayload = {}) {
     sessionEpochRef.current += 1;
-    mastersLoadedRef.current = false;
+    sessionVerifiedRef.current = true;
+    statesLoadedRef.current = false;
+    categoriesLoadedRef.current = false;
     setBooted(false);
     setAuthToken(token);
     setUser(u);
+    if (loginPayload.dayEndLock || loginPayload.unreadNotifCount !== undefined) {
+      setDb(prev => ({
+        ...prev,
+        dayEndLock: loginPayload.dayEndLock || prev.dayEndLock,
+        unreadNotifCount: loginPayload.unreadNotifCount ?? prev.unreadNotifCount
+      }));
+    }
     setTab('overview');
     setViewQuery({ subTab: '', page: 1, limit: 12, search: '', filter: 'all' });
     toast(`Signed in as ${u.name} (${u.title})`, 'ok');
@@ -202,7 +256,9 @@ export default function App() {
 
   function handleSignOut() {
     sessionEpochRef.current += 1;
-    mastersLoadedRef.current = false;
+    sessionVerifiedRef.current = false;
+    statesLoadedRef.current = false;
+    categoriesLoadedRef.current = false;
     setAuthToken('');
     try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
     setLoadingState(false);
@@ -216,6 +272,30 @@ export default function App() {
     setPartyModal(null);
     setPayModal(null);
     setSidebarOpen(false);
+  }
+
+  function openPartyModal(cfg) {
+    setPartyModal(cfg);
+    if (!statesLoadedRef.current) {
+      apiRequest('/states')
+        .then(res => {
+          statesLoadedRef.current = true;
+          setDb(prev => ({ ...prev, states: res.states || [] }));
+        })
+        .catch(() => {});
+    }
+  }
+
+  function openMedicineModal(cfg) {
+    setMedModal(cfg);
+    if (!categoriesLoadedRef.current) {
+      apiRequest('/inventory/categories')
+        .then(res => {
+          categoriesLoadedRef.current = true;
+          setDb(prev => ({ ...prev, categories: res.categories || [] }));
+        })
+        .catch(() => {});
+    }
   }
 
   function navigateTo(nextTab, opts = {}) {
@@ -292,7 +372,7 @@ export default function App() {
   const canApprove = !isSuper && hasPerm(user, 'approve_requests');
   const canViewReports = isSuper || user.role === 'ADMIN' || hasPerm(user, 'view_reports');
   const canManageUsers = isSuper;
-  const activeShop = db.shop || SHOPS[0];
+  const activeShop = SHOPS[0];
   const visibleNav = NAV_ITEMS.filter(n => n.allow(user));
   const currentTab = visibleNav.some(n => n.id === tab) ? tab : 'overview';
   const today = getTodayStr();
@@ -335,8 +415,7 @@ export default function App() {
     try {
       const res = await apiRequest('/purchases', { method: 'POST', body: JSON.stringify(purPayload) });
       toast(`Purchase ${res.purchase.id} saved & centralized stock updated.`, 'ok');
-      await refreshState({ silent: true });
-      setTab('inventory');
+      navigateTo('inventory');
     } catch (err) {
       toast(err.message, 'err');
     }
@@ -729,10 +808,10 @@ export default function App() {
                   onNavigate={navigateTo}
                   onSaveSale={handleSaveSale}
                   onQueryChange={updateViewQuery}
-                  onOpenAddCustomer={() => setPartyModal({ mode: 'add', defaultType: 'Customer', data: null })}
+                  onOpenAddCustomer={() => openPartyModal({ mode: 'add', defaultType: 'Customer', data: null })}
                   onOpenRenewDL={pid => {
                     const p = db.parties.find(x => x.id === pid);
-                    if (p) setPartyModal({ mode: 'edit', defaultType: p.type, data: p });
+                    if (p) openPartyModal({ mode: 'edit', defaultType: p.type, data: p });
                   }}
                   onOpenDoc={handleOpenDoc}
                   onToast={toast}
@@ -749,8 +828,8 @@ export default function App() {
                   onReceivePendingPO={handleReceivePendingPO}
                   onAddMedicinesBatch={handleAddMedicinesBatch}
                   onQueryChange={updateViewQuery}
-                  onOpenAddSupplier={() => setPartyModal({ mode: 'add', defaultType: 'Supplier', data: null })}
-                  onOpenAddMedicine={() => setMedModal({ mode: 'add', data: null })}
+                  onOpenAddSupplier={() => openPartyModal({ mode: 'add', defaultType: 'Supplier', data: null })}
+                  onOpenAddMedicine={() => openMedicineModal({ mode: 'add', data: null })}
                   onOpenDoc={handleOpenDoc}
                   onToast={toast}
                 />
@@ -767,8 +846,8 @@ export default function App() {
                   onInspectQuarantine={handleInspectQuarantine}
                   onQueryChange={updateViewQuery}
                   onFetchMedicineDetail={medId => apiRequest(`/inventory/medicines/${medId}/detail`)}
-                  onOpenAddMedicine={() => setMedModal({ mode: 'add', data: null })}
-                  onOpenEditMedicine={m => setMedModal({ mode: 'edit', data: m })}
+                  onOpenAddMedicine={() => openMedicineModal({ mode: 'add', data: null })}
+                  onOpenEditMedicine={m => openMedicineModal({ mode: 'edit', data: m })}
                   onOpenAddStock={m => setStockModal(m)}
                 />
               )}
@@ -794,8 +873,8 @@ export default function App() {
                   initialFilter={partiesInitialFilter}
                   onQueryChange={updateViewQuery}
                   onFetchPartyDetail={pid => apiRequest(`/parties/${pid}/detail`)}
-                  onOpenAddParty={() => setPartyModal({ mode: 'add', defaultType: 'Customer', data: null })}
-                  onOpenEditParty={p => setPartyModal({ mode: 'edit', defaultType: p.type, data: p })}
+                  onOpenAddParty={() => openPartyModal({ mode: 'add', defaultType: 'Customer', data: null })}
+                  onOpenEditParty={p => openPartyModal({ mode: 'edit', defaultType: p.type, data: p })}
                   onOpenPayment={openPaymentModal}
                   onOpenDoc={handleOpenDoc}
                   onSendOverdueReminder={async invId => {

@@ -106,7 +106,7 @@ async function attachPurchaseItems(purchases) {
   }));
 }
 
-export async function loadCoreContext(user, includeMasters = false) {
+export async function loadSessionMeta(user) {
   const today = getTodayStr();
   const [lockRes, unreadRes] = await Promise.all([
     query(
@@ -126,10 +126,16 @@ export async function loadCoreContext(user, includeMasters = false) {
   ]);
 
   const lockRow = lockRes.rows[0] || null;
-  const dayEndLock = lockRow
-    ? { locked: true, business_date: lockRow.business_date, status: lockRow.status }
-    : { locked: false, business_date: null, status: null };
+  return {
+    dayEndLock: lockRow
+      ? { locked: true, business_date: lockRow.business_date, status: lockRow.status }
+      : { locked: false, business_date: null, status: null },
+    unreadNotifCount: Number(unreadRes.rows[0]?.c || 0)
+  };
+}
 
+export async function loadCoreContext(user, includeMasters = false) {
+  const meta = await loadSessionMeta(user);
   let states;
   let categories;
   if (includeMasters) {
@@ -151,8 +157,7 @@ export async function loadCoreContext(user, includeMasters = false) {
       title: user.title,
       permissions: user.permissions
     },
-    dayEndLock,
-    unreadNotifCount: Number(unreadRes.rows[0]?.c || 0),
+    ...meta,
     ...(states ? { states } : {}),
     ...(categories ? { categories } : {})
   };
@@ -255,12 +260,14 @@ export async function loadOverviewSlice(user) {
   const pa = partyAggRes.rows[0] || {};
   const aa = alertsAggRes.rows[0] || {};
 
-  const [salesInvoices, purchases] = await Promise.all([
+  const [salesInvoices, purchases, meta] = await Promise.all([
     attachInvoiceItems(recentSalesRes.rows),
-    attachPurchaseItems(recentPurRes.rows)
+    attachPurchaseItems(recentPurRes.rows),
+    loadSessionMeta(user)
   ]);
 
   return {
+    ...meta,
     overview: {
       totalMedicines: Number(sa.total_medicines || 0),
       totalSaleableStrips: round2(Number(sa.total_strips || 0)),
@@ -809,9 +816,9 @@ export async function loadClosingsSlice(user, qParams) {
 
 export async function loadUsersSlice(user, qParams) {
   if (user.role !== 'SUPERADMIN') {
-    return { users: [], pagination: { users: buildPagination(1, 10, 0) } };
+    return { users: [], pagination: { users: buildPagination(1, 25, 0) } };
   }
-  const { page, limit, offset } = parsePageParams(qParams, 10);
+  const { page, limit, offset } = parsePageParams(qParams, 25);
   const [cntRes, uRes] = await Promise.all([
     query('SELECT COUNT(*)::int AS c FROM users'),
     query('SELECT id, username, role, panel_scope, name, title, is_active, permissions, password_enc, created_at FROM users ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2', [limit, offset])

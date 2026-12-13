@@ -16,7 +16,7 @@ export default function LoginView({ onLogin }) {
         method: 'POST',
         body: JSON.stringify({ username: u.trim().toLowerCase(), password: p })
       });
-      onLogin(data.user, data.token);
+      onLogin(data.user, data.token, data);
     } catch (err) {
       setError(err.message || 'Invalid credentials.');
     } finally {

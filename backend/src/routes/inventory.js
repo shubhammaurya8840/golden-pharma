@@ -9,6 +9,7 @@ import {
   writeAuditAndNotify
 } from '../security.js';
 import { hasPerm } from '../permissions.js';
+import { loadInventorySlice } from './stateViews.js';
 import {
   deductBatchBaseTablets,
   getBatchTotalBase,
@@ -18,6 +19,15 @@ import {
 } from '../utils/pharmaMath.js';
 
 export const inventoryRouter = express.Router();
+
+// GET /api/v1/inventory — Query-param paginated Inventory view (batches, master, quarantine, ledger)
+inventoryRouter.get('/', requireAuth, async (req, res, next) => {
+  try {
+    res.json(await loadInventorySlice(req.user, req.query));
+  } catch (err) {
+    next(err);
+  }
+});
 
 // Reusable ACID stock deduction helper shared by Wholesale Sales & future Retail POS Panel
 export async function deductStockTx(client, { shopId = 'SHOP-1', channel = 'WHOLESALE', refDoc, user, items }) {

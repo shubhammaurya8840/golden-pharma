@@ -27,6 +27,7 @@ import {
   loadPurchaseSlice,
   loadReturnsSlice,
   loadSalesSlice,
+  loadSessionMeta,
   loadUsersSlice,
   parsePageParams
 } from './stateViews.js';
@@ -81,9 +82,10 @@ erpRouter.post('/auth/login', async (req, res, next) => {
       permissions: resolvePermissions(u)
     };
     const token = signToken(userObj);
+    const meta = await loadSessionMeta(userObj);
 
     // Deliberately do NOT log USER_LOGIN/USER_LOGOUT into audit_logs
-    res.json({ token, user: userObj });
+    res.json({ token, user: userObj, ...meta });
   } catch (err) {
     next(err);
   }
@@ -104,9 +106,58 @@ erpRouter.get('/states', requireAuth, async (req, res, next) => {
   }
 });
 
-// GET /api/v1/state — Lightweight user/master bootstrap OR single view slice via query params
-// Query params: ?view=user|pulse|overview|sales|purchase|inventory|returns|parties|closings|users
-//               &subTab=...&page=1&limit=12&search=...&filter=...&masters=1
+// Dedicated per-page endpoints (clean REST + query params, zero extra user/states clutter)
+erpRouter.get('/overview', requireAuth, async (req, res, next) => {
+  try {
+    res.json(await loadOverviewSlice(req.user));
+  } catch (err) {
+    next(err);
+  }
+});
+
+erpRouter.get('/sales', requireAuth, async (req, res, next) => {
+  try {
+    const [slice, meta] = await Promise.all([loadSalesSlice(req.user, req.query), loadSessionMeta(req.user)]);
+    res.json({ ...meta, ...slice });
+  } catch (err) {
+    next(err);
+  }
+});
+
+erpRouter.get('/purchase', requireAuth, async (req, res, next) => {
+  try {
+    res.json(await loadPurchaseSlice(req.user, req.query));
+  } catch (err) {
+    next(err);
+  }
+});
+
+erpRouter.get('/returns', requireAuth, async (req, res, next) => {
+  try {
+    res.json(await loadReturnsSlice(req.user, req.query));
+  } catch (err) {
+    next(err);
+  }
+});
+
+erpRouter.get('/parties', requireAuth, async (req, res, next) => {
+  try {
+    res.json(await loadPartiesSlice(req.user, req.query));
+  } catch (err) {
+    next(err);
+  }
+});
+
+erpRouter.get('/closings', requireAuth, async (req, res, next) => {
+  try {
+    const [slice, meta] = await Promise.all([loadClosingsSlice(req.user, req.query), loadSessionMeta(req.user)]);
+    res.json({ ...meta, ...slice });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/state — Strictly user/session context (or optional ?view= compatibility)
 erpRouter.get('/state', requireAuth, async (req, res, next) => {
   try {
     const user = req.user;
@@ -1582,19 +1633,7 @@ erpRouter.post('/payments', requireAuth, requirePermission('manage_parties'), as
 // User, Profile & Granular Permissions Management (SUPERADMIN ONLY)
 erpRouter.get('/users', requireAuth, requireRole('SUPERADMIN'), async (req, res, next) => {
   try {
-    const r = await query(
-      'SELECT id, username, role, panel_scope, name, title, is_active, permissions, password_enc, created_at FROM users ORDER BY created_at DESC, id DESC'
-    );
-    res.json({
-      users: r.rows.map(u => {
-        const { password_enc, ...rest } = u;
-        return {
-          ...rest,
-          visible_password: decryptPassword(password_enc),
-          permissions: resolvePermissions(u)
-        };
-      })
-    });
+    res.json(await loadUsersSlice(req.user, req.query));
   } catch (err) {
     next(err);
   }
