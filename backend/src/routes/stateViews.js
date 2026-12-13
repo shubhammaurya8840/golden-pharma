@@ -19,22 +19,6 @@ export function buildPagination(page, limit, totalItems) {
   return { page: Math.min(page, totalPages), limit, totalItems: total, totalPages };
 }
 
-function mapShopRow(shopRow) {
-  if (!shopRow) return null;
-  return {
-    shop_id: shopRow.shop_id,
-    name: shopRow.name,
-    shortName: shopRow.short_name,
-    address: shopRow.address,
-    state: shopRow.state,
-    stateCode: shopRow.state_code,
-    gstin: shopRow.gstin,
-    dl_number_1: shopRow.dl_number_1,
-    dl_number_2: shopRow.dl_number_2,
-    phone: shopRow.phone
-  };
-}
-
 function mapPartyRow(p) {
   return {
     id: p.id,
@@ -124,8 +108,7 @@ async function attachPurchaseItems(purchases) {
 
 export async function loadCoreContext(user, includeMasters = false) {
   const today = getTodayStr();
-  const [shopRes, lockRes, unreadRes, verRes] = await Promise.all([
-    query('SELECT * FROM shops ORDER BY shop_id ASC LIMIT 1'),
+  const [lockRes, unreadRes] = await Promise.all([
     query(
       `SELECT business_date, status
        FROM day_closings
@@ -139,14 +122,6 @@ export async function loadCoreContext(user, includeMasters = false) {
        FROM notifications
        WHERE target_roles @> $1::jsonb AND NOT (read_by @> $2::jsonb)`,
       [JSON.stringify([user.role]), JSON.stringify([user.id])]
-    ),
-    query(
-      `SELECT COALESCE(MAX(ts), '') AS stamp FROM (
-         SELECT MAX(created_at)::text AS ts FROM notifications
-         UNION ALL SELECT MAX(updated_at)::text AS ts FROM day_closings
-         UNION ALL SELECT MAX(created_at)::text AS ts FROM sales_invoices
-         UNION ALL SELECT MAX(updated_at)::text AS ts FROM batches
-       ) t`
     )
   ]);
 
@@ -176,10 +151,8 @@ export async function loadCoreContext(user, includeMasters = false) {
       title: user.title,
       permissions: user.permissions
     },
-    shop: mapShopRow(shopRes.rows[0]),
     dayEndLock,
     unreadNotifCount: Number(unreadRes.rows[0]?.c || 0),
-    latestStamp: `${unreadRes.rows[0]?.c || 0}:${verRes.rows[0]?.stamp || ''}`,
     ...(states ? { states } : {}),
     ...(categories ? { categories } : {})
   };

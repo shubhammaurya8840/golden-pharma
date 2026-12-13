@@ -95,7 +95,6 @@ export default function App() {
   const [notifOpen, setNotifOpen] = useState(false);
   const sessionEpochRef = React.useRef(0);
   const mastersLoadedRef = React.useRef(false);
-  const latestStampRef = React.useRef('');
   const activeTabRef = React.useRef('overview');
   const activeQueryRef = React.useRef(viewQuery);
   activeTabRef.current = tab;
@@ -144,7 +143,6 @@ export default function App() {
       const data = await apiRequest(`/state?${qs.toString()}`);
       if (epoch !== sessionEpochRef.current || !getAuthToken()) return;
 
-      if (data.latestStamp) latestStampRef.current = data.latestStamp;
       if (data.states && data.states.length > 0) mastersLoadedRef.current = true;
       setBooted(true);
 
@@ -191,39 +189,9 @@ export default function App() {
     fetchViewState(tab, viewQuery, { silent: booted });
   }, [user?.id, tab, viewQuery, fetchViewState]);
 
-  // Lightweight visibility-aware pulse every 45s (~200 bytes): reloads active tab ONLY if server changed
-  useEffect(() => {
-    if (!user?.id) return undefined;
-    const timer = setInterval(async () => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      if (!getAuthToken()) return;
-      try {
-        const pulse = await apiRequest('/state?view=pulse');
-        if (pulse.user) {
-          setUser(prev => {
-            if (!prev) return null;
-            if (JSON.stringify(prev) === JSON.stringify({ ...prev, ...pulse.user })) return prev;
-            return { ...prev, ...pulse.user };
-          });
-        }
-        setDb(prev => ({
-          ...prev,
-          dayEndLock: pulse.dayEndLock || prev.dayEndLock,
-          unreadNotifCount: pulse.unreadNotifCount ?? prev.unreadNotifCount
-        }));
-        if (pulse.latestStamp && pulse.latestStamp !== latestStampRef.current) {
-          latestStampRef.current = pulse.latestStamp;
-          fetchViewState(activeTabRef.current, activeQueryRef.current, { silent: true });
-        }
-      } catch (_) {}
-    }, 45000);
-    return () => clearInterval(timer);
-  }, [user?.id, fetchViewState]);
-
   function handleLogin(u, token) {
     sessionEpochRef.current += 1;
     mastersLoadedRef.current = false;
-    latestStampRef.current = '';
     setBooted(false);
     setAuthToken(token);
     setUser(u);
@@ -235,7 +203,6 @@ export default function App() {
   function handleSignOut() {
     sessionEpochRef.current += 1;
     mastersLoadedRef.current = false;
-    latestStampRef.current = '';
     setAuthToken('');
     try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
     setLoadingState(false);
@@ -700,6 +667,14 @@ export default function App() {
           </div>
 
           <div className="topbar-right">
+            <button
+              type="button"
+              className="btn btn-glass btn--sm"
+              onClick={() => refreshState({ silent: false })}
+              title="Refresh active screen"
+            >
+              Refresh
+            </button>
             <button
               type="button"
               className={`btn btn--sm ${unreadCountDisplay > 0 ? 'btn-tint' : 'btn-glass'}`}
