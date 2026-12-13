@@ -9,6 +9,7 @@ import {
   validateHsn,
   validateMedicineName
 } from '../utils/validation';
+import { CrossDeleteButton } from './ActionIcons';
 
 function createEmptyRow(today, defaults = {}) {
   return {
@@ -407,9 +408,7 @@ export default function AddMedicineIntakePage({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <span className="badge badge--accent mono">Batch ID: Auto Sequential</span>
                     {rows.length > 1 && (
-                      <button type="button" className="btn btn-danger-tint btn--xs" onClick={() => removeRow(idx)}>
-                        Remove
-                      </button>
+                      <CrossDeleteButton onClick={() => removeRow(idx)} title="Remove medicine card" />
                     )}
                   </div>
                 </div>

@@ -4,6 +4,7 @@ import { hasPerm } from '../utils/permissions';
 import { blockNonNumericKey } from '../utils/validation';
 import PaginationBar, { usePagination } from './PaginationBar';
 import PaymentModeDetails, { EMPTY_PAY_DETAILS, PAYMENT_MODE_OPTIONS } from './PaymentModeDetails';
+import { CrossDeleteButton, RedCloseButton } from './ActionIcons';
 
 export default function PurchasePage({
   db,
@@ -543,7 +544,7 @@ export default function PurchasePage({
                         <div className="cell-sub">GST {r.gst}%</div>
                       </td>
                       <td className="num">
-                        <button type="button" className="btn btn-glass btn--xs" onClick={() => setRows(prev => prev.filter((_, i) => i !== r.idx))}>Del</button>
+                        <CrossDeleteButton onClick={() => setRows(prev => prev.filter((_, i) => i !== r.idx))} title="Remove medicine row" />
                       </td>
                     </tr>
                   ))
@@ -578,7 +579,7 @@ export default function PurchasePage({
                           <option key={m.id} value={m.id}>{m.name} ({m.strips_per_box}S/Ctn)</option>
                         ))}
                       </select>
-                      <button type="button" className="btn btn-glass btn--xs" onClick={() => setRows(prev => prev.filter((_, i) => i !== r.idx))}>Del</button>
+                      <CrossDeleteButton onClick={() => setRows(prev => prev.filter((_, i) => i !== r.idx))} title="Remove medicine row" />
                     </div>
                     <div className="grid-pair">
                       <div>
@@ -667,7 +668,7 @@ export default function PurchasePage({
           <div className="modal">
             <div className="modal-head">
               <h3 className="panel-title">Bulk Purchase CSV / Excel Import</h3>
-              <button type="button" className="btn btn-glass btn--xs" onClick={() => setShowCsvModal(false)}>Close</button>
+              <RedCloseButton onClick={() => setShowCsvModal(false)} size="xs" />
             </div>
             <div className="modal-body stack-md">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>

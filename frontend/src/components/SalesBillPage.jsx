@@ -18,6 +18,7 @@ import { hasPerm } from '../utils/permissions';
 import { blockNonNumericKey } from '../utils/validation';
 import PaginationBar, { usePagination } from './PaginationBar';
 import PaymentModeDetails, { EMPTY_PAY_DETAILS, PAYMENT_MODE_OPTIONS } from './PaymentModeDetails';
+import { CrossDeleteButton } from './ActionIcons';
 
 const RECENT_MEDS_KEY = 'gp_recent_sale_meds';
 
@@ -751,7 +752,7 @@ export default function SalesBillPage({
                         <div className="cell-sub">GST {l.med.gst_rate}%</div>
                       </td>
                       <td className="num">
-                        <button type="button" className="btn btn-glass btn--xs" onClick={() => removeLine(l.idx)}>Del</button>
+                        <CrossDeleteButton onClick={() => removeLine(l.idx)} title="Remove medicine from bill" />
                       </td>
                     </tr>
                   );
@@ -783,7 +784,7 @@ export default function SalesBillPage({
                         <div className="cell-title">{l.med.name}</div>
                         <div className="cell-sub mono">{l.med.rack_id} · Avail: {availStr} Str ({formatStripQty(l.availBase, l.med)})</div>
                       </div>
-                      <button type="button" className="btn btn-glass btn--xs" onClick={() => removeLine(l.idx)}>Del</button>
+                      <CrossDeleteButton onClick={() => removeLine(l.idx)} title="Remove medicine from bill" />
                     </div>
 
                     <div>

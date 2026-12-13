@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { fmtDate, fmtStamp, getTodayStr, fmtINR, round2, toStrips } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
 import { blockNonNumericKey } from '../utils/validation';
+import { apiRequest } from '../utils/api';
 import PaginationBar, { usePagination } from './PaginationBar';
+import CardDetailModal from './CardDetailModal';
 
 export default function ClosingsControlPage({
   db,
@@ -93,7 +95,35 @@ export default function ClosingsControlPage({
   const [expenseNote, setExpenseNote] = useState('');
   const [note, setNote] = useState('');
   const [rejectDraft, setRejectDraft] = useState(null); // { id, business_date, reason }
+  const [cardModal, setCardModal] = useState(null); // { key, title, subtitle, loading, data }
   const tallyFormRef = React.useRef(null);
+
+  async function openClosingCard(key, title, subtitle, localDc = null) {
+    if (key === 'closing_status') {
+      setCardModal({ key, title, subtitle, loading: false, data: { closing: localDc || targetClosing } });
+      return;
+    }
+    setCardModal({ key, title, subtitle, loading: true, data: null });
+    try {
+      const data = await apiRequest(`/closings/card/${key}`);
+      setCardModal(prev => (prev && prev.key === key ? { ...prev, loading: false, data } : prev));
+    } catch (_) {
+      let items = [];
+      if (key === 'cash' || key === 'upi') {
+        const m = key === 'cash' ? 'Cash' : 'UPI';
+        items = db.party_ledger.filter(l => l.date === today && l.mode === m && (!cutoffTime || (l.created_at && new Date(l.created_at).getTime() > cutoffTime)));
+      } else if (key === 'credit_sales') {
+        items = todaySales.filter(i => i.total - (i.paid || 0) > 0).map(i => ({ ...i, credit_due: round2(i.total - (i.paid || 0)) }));
+      } else if (key === 'overall_revenue') {
+        items = db.sales_invoices.filter(i => i.status === 'POSTED');
+      } else if (key === 'overall_collection') {
+        items = db.party_ledger.filter(l => ['Cash', 'UPI', 'Bank', 'Cheque'].includes(l.mode)).map(l => ({ ...l, amount: l.credit }));
+      } else if (key === 'stock_inward') {
+        items = db.purchases;
+      }
+      setCardModal(prev => (prev && prev.key === key ? { ...prev, loading: false, data: { items } } : prev));
+    }
+  }
 
   React.useEffect(() => {
     if (targetClosing?.status === 'REJECTED') {
@@ -299,20 +329,44 @@ export default function ClosingsControlPage({
             </div>
 
             <div className="grid-4">
-              <div className="glass-well" style={{ padding: '10px 12px' }}>
+              <div
+                role="button"
+                tabIndex={0}
+                className="glass-well well-clickable"
+                style={{ padding: '10px 12px' }}
+                onClick={() => openClosingCard('cash', `System Cash Collections (${fmtDate(today)})`, 'Cash receipts & refunds counted for Day-End Tally')}
+              >
                 <div className="cell-sub">System Cash</div>
                 <strong style={{ fontSize: 15 }}>{fmtINR(expectedCash)}</strong>
               </div>
-              <div className="glass-well" style={{ padding: '10px 12px' }}>
+              <div
+                role="button"
+                tabIndex={0}
+                className="glass-well well-clickable"
+                style={{ padding: '10px 12px' }}
+                onClick={() => openClosingCard('upi', `System UPI Collections (${fmtDate(today)})`, 'UPI receipts & refunds counted for Day-End Tally')}
+              >
                 <div className="cell-sub">System UPI</div>
                 <strong style={{ fontSize: 15 }}>{fmtINR(expectedUpi)}</strong>
               </div>
-              <div className="glass-well" style={{ padding: '10px 12px' }}>
+              <div
+                role="button"
+                tabIndex={0}
+                className="glass-well well-clickable"
+                style={{ padding: '10px 12px' }}
+                onClick={() => openClosingCard('credit_sales', `Credit Sales Today (${fmtDate(today)})`, 'Unpaid / Udhaar invoices pending in Customer Khata')}
+              >
                 <div className="cell-sub">Credit Sales Today</div>
                 <strong style={{ fontSize: 15 }}>{fmtINR(todayCreditSales)}</strong>
                 <div className="cell-sub" style={{ fontSize: 10.5 }}>Unpaid / Udhaar since last EOD</div>
               </div>
-              <div className="glass-well" style={{ padding: '10px 12px' }}>
+              <div
+                role="button"
+                tabIndex={0}
+                className="glass-well well-clickable"
+                style={{ padding: '10px 12px' }}
+                onClick={() => openClosingCard('closing_status', `Day-End Closing Summary (${fmtDate(targetClosing?.business_date || today)})`, 'Expected vs Counted Cash/UPI & Petty Expense remarks', targetClosing)}
+              >
                 <div className="cell-sub">Closing Status</div>
                 <div style={{ marginTop: 2 }}>
                   <span className={`badge ${badgeClassForStatus(targetClosing?.status || 'OPEN')}`}>
@@ -450,17 +504,35 @@ export default function ClosingsControlPage({
               <span className="badge badge--accent date-nowrap">{overallSummary.totalBills} Posted Bills</span>
             </div>
             <div className="grid-3">
-              <div className="glass-well" style={{ padding: '10px 12px' }}>
+              <div
+                role="button"
+                tabIndex={0}
+                className="glass-well well-clickable"
+                style={{ padding: '10px 12px' }}
+                onClick={() => openClosingCard('overall_revenue', 'Overall Sales Revenue — Posted Invoices', `Total ${overallSummary.totalBills} Posted Bills (${fmtINR(overallSummary.totalRevenue)})`)}
+              >
                 <div className="cell-sub">Overall Sales Revenue</div>
                 <strong style={{ fontSize: 15.5 }} className="text-accent">{fmtINR(overallSummary.totalRevenue)}</strong>
                 <div className="cell-sub">Today Billed: {fmtINR(overallSummary.todayRevenue)}</div>
               </div>
-              <div className="glass-well" style={{ padding: '10px 12px' }}>
+              <div
+                role="button"
+                tabIndex={0}
+                className="glass-well well-clickable"
+                style={{ padding: '10px 12px' }}
+                onClick={() => openClosingCard('overall_collection', 'Overall Collections Received (Cash / UPI / Bank / Cheque)', `Total Received ${fmtINR(overallSummary.totalCollected)}`)}
+              >
                 <div className="cell-sub">Overall Collection Received</div>
                 <strong style={{ fontSize: 15.5 }} className="text-ok">{fmtINR(overallSummary.totalCollected)}</strong>
                 <div className="cell-sub">Today Collected: {fmtINR(overallSummary.todayCollected)}</div>
               </div>
-              <div className="glass-well" style={{ padding: '10px 12px' }}>
+              <div
+                role="button"
+                tabIndex={0}
+                className="glass-well well-clickable"
+                style={{ padding: '10px 12px' }}
+                onClick={() => openClosingCard('stock_inward', 'Stock Purchased (Inward Vouchers)', `${overallSummary.purBillsCount} Supplier Purchase Voucher(s)`)}
+              >
                 <div className="cell-sub">Stock Purchased (Inward)</div>
                 <strong style={{ fontSize: 15.5 }}>
                   {overallSummary.totalStockInward === null ? `${overallSummary.purBillsCount} Bills` : fmtINR(overallSummary.totalStockInward)}
@@ -516,7 +588,11 @@ export default function ClosingsControlPage({
                     <tr><td colSpan={(canSeeApprovalsTab || canSubmitEod) ? 6 : 5} className="empty-cell">No closing records yet.</td></tr>
                   ) : (
                     closingsPg.pageItems.map(dc => (
-                      <tr key={dc.id}>
+                      <tr
+                        key={dc.id}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => openClosingCard('closing_status', `Day-End Closing Summary (${fmtDate(dc.business_date)})`, `Record ${dc.id} · ${dc.status}`, dc)}
+                      >
                         <td data-label="Date" className="mono cell-title date-nowrap">{fmtDate(dc.business_date)}</td>
                         <td data-label="Expected" className="num">{fmtINR(dc.expected_cash + dc.expected_upi)}</td>
                         <td data-label="Actual + Exp" className="num">
@@ -539,7 +615,7 @@ export default function ClosingsControlPage({
                           {dc.note || '—'}
                         </td>
                         {(canSeeApprovalsTab || canSubmitEod) && (
-                          <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
+                          <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
                             {canSeeApprovalsTab && (dc.status === 'PENDING' || dc.status === 'MISMATCHED') ? (
                               <div style={{ display: 'inline-flex', gap: 6 }}>
                                 <button
@@ -842,6 +918,149 @@ export default function ClosingsControlPage({
           </div>
         </div>
       )}
+
+      {/* Closings KPI Card Detail Popup */}
+      <CardDetailModal
+        open={Boolean(cardModal)}
+        title={cardModal?.title || ''}
+        subtitle={cardModal?.subtitle || ''}
+        loading={Boolean(cardModal?.loading)}
+        onClose={() => setCardModal(null)}
+      >
+        {(cardModal?.key === 'cash' || cardModal?.key === 'upi' || cardModal?.key === 'overall_collection') && (
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Date &amp; Ref</th>
+                  <th>Party</th>
+                  <th>Mode &amp; Details</th>
+                  <th className="num">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!(cardModal.data?.items?.length) ? (
+                  <tr><td colSpan={4} className="empty-cell">No entries found for this counter.</td></tr>
+                ) : (
+                  cardModal.data.items.map(l => {
+                    const netAmt = cardModal.key === 'overall_collection' ? l.amount : (l.credit - l.debit);
+                    return (
+                      <tr key={l.id}>
+                        <td data-label="Ref"><div className="mono cell-title">{l.ref_doc}</div><div className="cell-sub date-nowrap">{fmtDate(l.date)}</div></td>
+                        <td data-label="Party" className="cell-title">{l.party_name || l.type}</td>
+                        <td data-label="Details"><span className="badge badge--neutral">{l.mode}</span> {l.note && <span className="cell-sub">{l.note}</span>}</td>
+                        <td data-label="Amount" className={`num cell-title ${netAmt >= 0 ? 'text-ok' : 'text-danger'}`}>{fmtINR(Math.abs(netAmt))}</td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {(cardModal?.key === 'credit_sales' || cardModal?.key === 'overall_revenue') && (
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Invoice #</th>
+                  <th>Customer</th>
+                  <th className="num">Total</th>
+                  <th className="num">{cardModal.key === 'credit_sales' ? 'Credit Due' : 'Paid'}</th>
+                  <th className="num">View</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!(cardModal.data?.items?.length) ? (
+                  <tr><td colSpan={5} className="empty-cell">No invoices found.</td></tr>
+                ) : (
+                  cardModal.data.items.map(inv => (
+                    <tr key={inv.id}>
+                      <td data-label="Invoice #" className="mono cell-title">{inv.id}<div className="cell-sub date-nowrap">{fmtDate(inv.date)}</div></td>
+                      <td data-label="Customer" className="cell-title">{inv.party_name}</td>
+                      <td data-label="Total" className="num">{fmtINR(inv.total)}</td>
+                      <td data-label={cardModal.key === 'credit_sales' ? 'Due' : 'Paid'} className={`num cell-title ${cardModal.key === 'credit_sales' ? 'text-warn' : 'text-ok'}`}>
+                        {fmtINR(cardModal.key === 'credit_sales' ? inv.credit_due : inv.paid)}
+                      </td>
+                      <td data-label="View" className="num">
+                        <button type="button" className="btn btn-tint btn--xs" onClick={() => { setCardModal(null); openRelatedDoc('SALE', inv.id); }}>
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {cardModal?.key === 'stock_inward' && (
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Voucher #</th>
+                  <th>Supplier &amp; Bill Ref</th>
+                  <th>GST Type</th>
+                  <th className="num">Total</th>
+                  <th className="num">View</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!(cardModal.data?.items?.length) ? (
+                  <tr><td colSpan={5} className="empty-cell">No stock purchase bills recorded yet.</td></tr>
+                ) : (
+                  cardModal.data.items.map(p => (
+                    <tr key={p.id}>
+                      <td data-label="Voucher #" className="mono cell-title">{p.id}<div className="cell-sub date-nowrap">{fmtDate(p.date)}</div></td>
+                      <td data-label="Supplier"><div className="cell-title">{p.supplier_name}</div><div className="cell-sub mono">{p.supplier_inv_no}</div></td>
+                      <td data-label="GST" className="mono">{p.gst_type}</td>
+                      <td data-label="Total" className="num cell-title">{p.total === null ? 'Restricted' : fmtINR(p.total)}</td>
+                      <td data-label="View" className="num">
+                        <button type="button" className="btn btn-tint btn--xs" onClick={() => { setCardModal(null); openRelatedDoc('PURCHASE', p.id); }}>
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {cardModal?.key === 'closing_status' && (() => {
+          const dc = cardModal.data?.closing;
+          if (!dc) return <div className="empty-cell">Day closing is currently Open (not yet submitted for today).</div>;
+          return (
+            <div className="stack-md">
+              <div className="grid-3">
+                <div className="glass-well" style={{ padding: '10px 12px' }}>
+                  <div className="cell-sub">Expected Cash / UPI</div>
+                  <strong>{fmtMoney(dc.expected_cash)} / {fmtMoney(dc.expected_upi)}</strong>
+                </div>
+                <div className="glass-well" style={{ padding: '10px 12px' }}>
+                  <div className="cell-sub">Declared Cash / UPI</div>
+                  <strong>{dc.actual_cash === null ? '—' : `${fmtMoney(dc.actual_cash)} / ${fmtMoney(dc.actual_upi)}`}</strong>
+                </div>
+                <div className="glass-well" style={{ padding: '10px 12px' }}>
+                  <div className="cell-sub">Petty Expense Claimed</div>
+                  <strong className={Number(dc.expense_amount || 0) > 0 ? 'text-warn' : ''}>{fmtMoney(dc.expense_amount || 0)}</strong>
+                </div>
+              </div>
+              {(dc.expense_note || dc.note) && (
+                <div className="glass-well" style={{ padding: '10px 14px' }}>
+                  <div className="label" style={{ marginBottom: 4 }}>Expense Remarks &amp; Approval Note</div>
+                  {dc.expense_note && <div style={{ fontSize: 13 }}><strong>Expense Remark:</strong> {dc.expense_note}</div>}
+                  {dc.note && <div style={{ fontSize: 12.5, marginTop: 4 }} className="secondary">{dc.note}</div>}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </CardDetailModal>
     </div>
   );
 }

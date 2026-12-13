@@ -19,9 +19,11 @@ import { hasPerm, resolvePermissions } from '../permissions.js';
 import { deductStockTx } from './inventory.js';
 import {
   buildPagination,
+  loadClosingsCardDetail,
   loadClosingsSlice,
   loadCoreContext,
   loadInventorySlice,
+  loadOverviewCardDetail,
   loadOverviewSlice,
   loadPartiesSlice,
   loadPurchaseSlice,
@@ -2227,6 +2229,22 @@ erpRouter.get('/superadmin/oversight', requireAuth, requireRole('SUPERADMIN'), a
       actorSummary: summaryRes.rows,
       pagination: buildPagination(page, limit, cntRes.rows[0]?.c || 0)
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+erpRouter.get('/overview/card/:key', requireAuth, async (req, res, next) => {
+  try {
+    res.json(await loadOverviewCardDetail(req.user, String(req.params.key || '')));
+  } catch (err) {
+    next(err);
+  }
+});
+
+erpRouter.get('/closings/card/:key', requireAuth, async (req, res, next) => {
+  try {
+    res.json(await loadClosingsCardDetail(req.user, String(req.params.key || '')));
   } catch (err) {
     next(err);
   }

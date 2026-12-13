@@ -16,6 +16,7 @@ import { hasPerm } from '../utils/permissions';
 import AddMedicineIntakePage from './AddMedicineIntakePage';
 import PrintHeader from './PrintHeader';
 import PaginationBar, { usePagination } from './PaginationBar';
+import { RedCloseButton } from './ActionIcons';
 
 export default function InventoryPage({
   db,
@@ -790,7 +791,7 @@ export default function InventoryPage({
                       </button>
                     </>
                   )}
-                  <button type="button" className="btn btn-glass btn--xs" onClick={closeInspect}>Close</button>
+                  <RedCloseButton onClick={closeInspect} size="xs" />
                 </div>
               </div>
 

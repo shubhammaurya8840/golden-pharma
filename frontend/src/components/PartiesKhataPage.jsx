@@ -4,6 +4,7 @@ import { printElementNode } from '../utils/printDoc';
 import { hasPerm } from '../utils/permissions';
 import PrintHeader from './PrintHeader';
 import PaginationBar, { usePagination } from './PaginationBar';
+import { RedCloseButton } from './ActionIcons';
 
 export default function PartiesKhataPage({
   db,
@@ -488,28 +489,28 @@ export default function PartiesKhataPage({
                 >
                   Print
                 </button>
-                <button type="button" className="btn btn-glass btn--sm" onClick={closePartyDrawer}>Close</button>
+                <RedCloseButton onClick={closePartyDrawer} size="sm" />
               </div>
             </div>
 
             <div className="modal-body stack-md">
-              {/* 4 Summary Metrics */}
+              {/* 4 Summary Metrics (Clickable -> jump to breakdown tab) */}
               <div className="grid-4">
-                <div className="glass-well" style={{ padding: '10px 12px' }}>
+                <div role="button" tabIndex={0} className="glass-well well-clickable" style={{ padding: '10px 12px' }} onClick={() => setDrawerTab('bills')}>
                   <div className="cell-sub">{drawerStats.isCust ? 'Total Billed' : 'Total Purchased'}</div>
                   <strong>{fmtINR(drawerStats.totalBilledOrBought)}</strong>
                 </div>
-                <div className="glass-well" style={{ padding: '10px 12px' }}>
+                <div role="button" tabIndex={0} className="glass-well well-clickable" style={{ padding: '10px 12px' }} onClick={() => setDrawerTab('payments')}>
                   <div className="cell-sub">{drawerStats.isCust ? 'Total Received' : 'Total Paid'}</div>
                   <strong className="text-ok">{fmtINR(drawerStats.totalPaidOrRec)}</strong>
                 </div>
-                <div className="glass-well" style={{ padding: '10px 12px' }}>
+                <div role="button" tabIndex={0} className="glass-well well-clickable" style={{ padding: '10px 12px' }} onClick={() => setDrawerTab('medicines')}>
                   <div className="cell-sub">{drawerStats.isCust ? 'Strips Sold' : 'Strips Bought'}</div>
                   <strong>
                     {drawerStats.totalStrips} Str{drawerStats.totalFreeStrips > 0 ? ` (+${drawerStats.totalFreeStrips}F)` : ''}
                   </strong>
                 </div>
-                <div className="glass-well" style={{ padding: '10px 12px' }}>
+                <div role="button" tabIndex={0} className="glass-well well-clickable" style={{ padding: '10px 12px' }} onClick={() => setDrawerTab('khata')}>
                   <div className="cell-sub">Net {drawerStats.isCust ? 'Receivable' : 'Payable'}</div>
                   <strong className={drawerStats.isCust ? 'text-ok' : 'text-warn'}>
                     {fmtINR(drawerParty.currentBalance)}

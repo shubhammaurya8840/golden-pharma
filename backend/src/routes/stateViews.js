@@ -1004,3 +1004,219 @@ export async function loadUsersSlice(user, qParams) {
     pagination: { users: buildPagination(page, limit, cntRes.rows[0]?.c || 0) }
   };
 }
+
+export async function loadOverviewCardDetail(user, key) {
+  const today = getTodayStr();
+  const nearLimitDate = addDays(today, 60);
+  const isSuper = user.role === 'SUPERADMIN';
+  const canViewCost = isSuper || hasPerm(user, 'view_purchase_cost');
+  const canSeePurchases = isSuper || user.role === 'ADMIN' || hasPerm(user, 'create_purchase') || canViewCost;
+  const channel = user.panel_scope === 'RETAIL' ? 'RETAIL' : 'WHOLESALE';
+
+  if (key === 'stock') {
+    const r = await query(
+      `SELECT m.id, m.name, m.brand, m.rack_id, m.ptr_per_strip, m.tabs_per_strip, m.min_base_qty,
+              COUNT(b.id) FILTER (WHERE (b.sealed_cartons > 0 OR b.open_base_qty > 0))::int AS batch_count,
+              COALESCE(SUM(CASE WHEN b.expiry_date >= $1 THEN ((b.sealed_cartons * m.strips_per_box * m.tabs_per_strip + b.open_base_qty)::numeric / GREATEST(1, m.tabs_per_strip)) ELSE 0 END), 0)::numeric AS valid_strips,
+              COALESCE(SUM(CASE WHEN b.expiry_date >= $1 THEN ((b.sealed_cartons * m.strips_per_box * m.tabs_per_strip + b.open_base_qty) * b.cost_per_base) ELSE 0 END), 0)::numeric AS cost_value
+       FROM medicines m
+       LEFT JOIN batches b ON b.medicine_id = m.id AND b.shop_id = 'SHOP-1'
+       WHERE m.is_active = TRUE
+       GROUP BY m.id
+       ORDER BY valid_strips DESC, m.name ASC
+       LIMIT 60`,
+      [today]
+    );
+    return {
+      key,
+      items: r.rows.map(x => ({
+        id: x.id,
+        name: x.name,
+        brand: x.brand,
+        rack_id: x.rack_id,
+        batch_count: Number(x.batch_count || 0),
+        valid_strips: round2(Number(x.valid_strips || 0)),
+        ptr_per_strip: Number(x.ptr_per_strip || 0),
+        cost_value: canViewCost ? round2(Number(x.cost_value || 0)) : null
+      }))
+    };
+  }
+
+  if (key === 'today_sales') {
+    const r = await query(
+      `SELECT * FROM sales_invoices
+       WHERE shop_id = 'SHOP-1' AND status = 'POSTED' AND date = $1 ${isSuper ? '' : 'AND channel = $2'}
+       ORDER BY created_at DESC, id DESC LIMIT 50`,
+      isSuper ? [today] : [today, channel]
+    );
+    return { key, items: await attachInvoiceItems(r.rows) };
+  }
+
+  if (key === 'parties_due') {
+    const custRes = await query(
+      `SELECT id, name, mobile, state, current_balance, dl_no, dl_expiry
+       FROM parties
+       WHERE shop_id = 'SHOP-1' AND type = 'Customer' ${isSuper ? '' : 'AND panel_scope = $1'} AND current_balance <> 0
+       ORDER BY current_balance DESC LIMIT 50`,
+      isSuper ? [] : [channel]
+    );
+    let suppliers = [];
+    if (canSeePurchases) {
+      const supRes = await query(
+        `SELECT id, name, mobile, state, current_balance, dl_no, dl_expiry
+         FROM parties
+         WHERE shop_id = 'SHOP-1' AND type = 'Supplier' AND current_balance <> 0
+         ORDER BY current_balance DESC LIMIT 50`
+      );
+      suppliers = supRes.rows.map(s => ({ ...s, current_balance: Number(s.current_balance) }));
+    }
+    return {
+      key,
+      customers: custRes.rows.map(c => ({ ...c, current_balance: Number(c.current_balance) })),
+      suppliers
+    };
+  }
+
+  if (key === 'alerts') {
+    const [expRes, lowRes, dlRes] = await Promise.all([
+      query(
+        `SELECT b.*, m.name AS medicine_name, m.rack_id, m.tabs_per_strip, m.strips_per_box
+         FROM batches b JOIN medicines m ON m.id = b.medicine_id
+         WHERE b.shop_id = 'SHOP-1' AND m.is_active = TRUE AND (b.sealed_cartons > 0 OR b.open_base_qty > 0) AND b.expiry_date <= $1
+         ORDER BY b.expiry_date ASC LIMIT 50`,
+        [nearLimitDate]
+      ),
+      query(
+        `WITH med_stock AS (
+           SELECT m.id, m.name, m.rack_id, m.min_base_qty, m.tabs_per_strip,
+                  COALESCE(SUM(CASE WHEN b.expiry_date >= $1 THEN (b.sealed_cartons * m.strips_per_box * m.tabs_per_strip + b.open_base_qty) ELSE 0 END), 0) AS valid_base
+           FROM medicines m
+           LEFT JOIN batches b ON b.medicine_id = m.id AND b.shop_id = 'SHOP-1'
+           WHERE m.is_active = TRUE
+           GROUP BY m.id
+         )
+         SELECT *, ROUND((valid_base::numeric / GREATEST(1, tabs_per_strip)), 2) AS valid_strips,
+                ROUND((min_base_qty::numeric / GREATEST(1, tabs_per_strip)), 2) AS min_strips
+         FROM med_stock WHERE valid_base < min_base_qty ORDER BY valid_base ASC LIMIT 50`,
+        [today]
+      ),
+      query(
+        `SELECT id, name, mobile, dl_no, dl_expiry
+         FROM parties
+         WHERE shop_id = 'SHOP-1' AND type = 'Customer' AND dl_expiry < $1 ${isSuper ? '' : 'AND panel_scope = $2'}
+         ORDER BY dl_expiry ASC LIMIT 30`,
+        isSuper ? [today] : [today, channel]
+      )
+    ]);
+    return {
+      key,
+      expiryBatches: expRes.rows.map(b => ({ ...sanitizeBatchForUser(b, user), medicine_name: b.medicine_name, rack_id: b.rack_id, tabs_per_strip: Number(b.tabs_per_strip), strips_per_box: Number(b.strips_per_box) })),
+      lowStockMeds: lowRes.rows.map(m => ({ ...m, valid_strips: Number(m.valid_strips), min_strips: Number(m.min_strips) })),
+      expiredDls: dlRes.rows
+    };
+  }
+
+  return { key, items: [] };
+}
+
+export async function loadClosingsCardDetail(user, key) {
+  const today = getTodayStr();
+  const canViewCost = user.role === 'SUPERADMIN' || user.role === 'ADMIN' || hasPerm(user, 'view_purchase_cost');
+  const dcRes = await query("SELECT * FROM day_closings WHERE shop_id = 'SHOP-1' AND business_date = $1 LIMIT 1", [today]);
+  const todayDc = dcRes.rows[0] || null;
+  const reconciledAt = todayDc && todayDc.status === 'RECONCILED' ? todayDc.updated_at : null;
+
+  if (key === 'cash' || key === 'upi') {
+    const mode = key === 'cash' ? 'Cash' : 'UPI';
+    const r = reconciledAt
+      ? await query(
+          `SELECT pl.*, p.name AS party_name, p.type AS party_type
+           FROM party_ledger pl JOIN parties p ON p.id = pl.party_id
+           WHERE pl.shop_id = 'SHOP-1' AND pl.date = $1 AND pl.mode = $2 AND pl.created_at > $3
+           ORDER BY pl.created_at DESC LIMIT 50`,
+          [today, mode, reconciledAt]
+        )
+      : await query(
+          `SELECT pl.*, p.name AS party_name, p.type AS party_type
+           FROM party_ledger pl JOIN parties p ON p.id = pl.party_id
+           WHERE pl.shop_id = 'SHOP-1' AND pl.date = $1 AND pl.mode = $2
+           ORDER BY pl.created_at DESC LIMIT 50`,
+          [today, mode]
+        );
+    return {
+      key,
+      items: r.rows.map(x => ({ ...x, debit: Number(x.debit), credit: Number(x.credit) }))
+    };
+  }
+
+  if (key === 'credit_sales') {
+    const r = reconciledAt
+      ? await query(
+          `SELECT id, date, due_date, party_name, total, paid, ROUND((total - paid)::numeric, 2) AS credit_due, created_at
+           FROM sales_invoices
+           WHERE shop_id = 'SHOP-1' AND status = 'POSTED' AND date = $1 AND created_at > $2 AND (total - paid) > 0
+           ORDER BY created_at DESC LIMIT 50`,
+          [today, reconciledAt]
+        )
+      : await query(
+          `SELECT id, date, due_date, party_name, total, paid, ROUND((total - paid)::numeric, 2) AS credit_due, created_at
+           FROM sales_invoices
+           WHERE shop_id = 'SHOP-1' AND status = 'POSTED' AND date = $1 AND (total - paid) > 0
+           ORDER BY created_at DESC LIMIT 50`,
+          [today]
+        );
+    return {
+      key,
+      items: r.rows.map(x => ({ ...x, total: Number(x.total), paid: Number(x.paid), credit_due: Number(x.credit_due) }))
+    };
+  }
+
+  if (key === 'overall_revenue') {
+    const r = await query(
+      `SELECT id, date, party_name, gst_type, total, paid, status
+       FROM sales_invoices
+       WHERE shop_id = 'SHOP-1' AND status = 'POSTED'
+       ORDER BY created_at DESC, id DESC LIMIT 40`
+    );
+    return {
+      key,
+      items: r.rows.map(x => ({ ...x, total: Number(x.total), paid: Number(x.paid) }))
+    };
+  }
+
+  if (key === 'overall_collection') {
+    const r = await query(
+      `SELECT pl.id, pl.date, pl.ref_doc, pl.type, pl.credit AS amount, pl.mode, pl.note, p.name AS party_name
+       FROM party_ledger pl JOIN parties p ON p.id = pl.party_id
+       WHERE pl.shop_id = 'SHOP-1' AND p.type = 'Customer' AND pl.mode IN ('Cash', 'UPI', 'Bank', 'Cheque')
+       ORDER BY pl.created_at DESC LIMIT 50`
+    );
+    return {
+      key,
+      items: r.rows.map(x => ({ ...x, amount: Number(x.amount) }))
+    };
+  }
+
+  if (key === 'stock_inward') {
+    const r = await query(
+      `SELECT id, date, supplier_name, supplier_inv_no, gst_type, total, paid
+       FROM purchases
+       WHERE shop_id = 'SHOP-1'
+       ORDER BY created_at DESC, id DESC LIMIT 40`
+    );
+    return {
+      key,
+      items: r.rows.map(x => ({
+        id: x.id,
+        date: x.date,
+        supplier_name: x.supplier_name,
+        supplier_inv_no: x.supplier_inv_no,
+        gst_type: x.gst_type,
+        total: canViewCost ? Number(x.total) : null,
+        paid: canViewCost ? Number(x.paid) : null
+      }))
+    };
+  }
+
+  return { key, items: [] };
+}

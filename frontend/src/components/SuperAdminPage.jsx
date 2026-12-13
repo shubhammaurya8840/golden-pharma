@@ -3,6 +3,8 @@ import { apiRequest } from '../utils/api';
 import { fmtDate, fmtINR, fmtStamp } from '../utils/pharmaMath';
 import { PERMISSION_CATALOG } from '../utils/permissions';
 import PaginationBar, { usePagination } from './PaginationBar';
+import { RedCloseButton } from './ActionIcons';
+import CardDetailModal from './CardDetailModal';
 
 const ACTION_LABELS = {
   SALE_INVOICE_POSTED: 'Sales Bill Created',
@@ -235,6 +237,7 @@ export default function SuperAdminPage({ db, onToast }) {
   const [page, setPage] = useState(1);
   const [srvPg, setSrvPg] = useState(null);
   const [inspectLog, setInspectLog] = useState(null);
+  const [cardModal, setCardModal] = useState(null); // { key, title, subtitle, actorId? }
 
   useEffect(() => {
     if (!inspectLog) return undefined;
@@ -275,22 +278,22 @@ export default function SuperAdminPage({ db, onToast }) {
   return (
     <div className="container stack-md">
       <div className="kpi-grid">
-        <div className="kpi-card">
+        <div role="button" tabIndex={0} className="kpi-card kpi-card--clickable" onClick={() => setCardModal({ key: 'all', title: 'All Recorded Activities', subtitle: `${totalActionsSum} actions tracked across Golden Pharma` })}>
           <div className="kpi-label">Total Recorded Activities</div>
           <div className="kpi-val">{totalActionsSum}</div>
           <div className="kpi-sub">All business &amp; stock actions</div>
         </div>
-        <div className="kpi-card">
+        <div role="button" tabIndex={0} className="kpi-card kpi-card--clickable" onClick={() => setCardModal({ key: 'sensitive', title: 'Important Edits & Security Alerts', subtitle: `${sensitiveCount} price, DL, reversal, EOD & user edits` })}>
           <div className="kpi-label">Important Edits &amp; Alerts</div>
           <div className="kpi-val text-danger">{sensitiveCount}</div>
           <div className="kpi-sub">Price, DL, Reversal &amp; EOD updates</div>
         </div>
-        <div className="kpi-card">
+        <div role="button" tabIndex={0} className="kpi-card kpi-card--clickable" onClick={() => setCardModal({ key: 'staff', title: 'Staff Activity Summary', subtitle: `${actorSummary.length} staff member(s) tracked` })}>
           <div className="kpi-label">Active Staff Tracked</div>
           <div className="kpi-val text-accent">{actorSummary.length}</div>
           <div className="kpi-sub">Across Wholesale operations</div>
         </div>
-        <div className="kpi-card">
+        <div role="button" tabIndex={0} className="kpi-card kpi-card--clickable" onClick={() => setCardModal({ key: 'all', title: 'Current View Activity List', subtitle: `${logsPg.totalItems} matching entries` })}>
           <div className="kpi-label">Filter Scope</div>
           <div className="kpi-val">{logsPg.totalItems}</div>
           <div className="kpi-sub">{filterSeverity === 'sensitive' ? 'Sensitive Edits' : 'Matching Entries'}</div>
@@ -315,7 +318,11 @@ export default function SuperAdminPage({ db, onToast }) {
               </thead>
               <tbody>
                 {actorSummary.map(a => (
-                  <tr key={a.actor_id}>
+                  <tr
+                    key={a.actor_id}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => setCardModal({ key: 'actor', actorId: a.actor_id, title: `${a.actor_name} — Activity History`, subtitle: `${a.actor_role} · ${a.total_actions} actions · ${a.sensitive_edits} edits` })}
+                  >
                     <td data-label="Staff" className="cell-title">{a.actor_name}</td>
                     <td data-label="Role">
                       <span className={`badge ${a.actor_role === 'SUPERADMIN' ? 'badge--danger' : a.actor_role === 'ADMIN' ? 'badge--accent' : 'badge--neutral'}`}>
@@ -434,7 +441,7 @@ export default function SuperAdminPage({ db, onToast }) {
                     Done by <strong>{inspectLog.actor_name}</strong> ({inspectLog.actor_role}) at <span className="date-nowrap">{fmtStamp(inspectLog.timestamp)}</span>
                   </div>
                 </div>
-                <button type="button" className="btn btn-glass btn--xs" onClick={() => setInspectLog(null)}>Close</button>
+                <RedCloseButton onClick={() => setInspectLog(null)} size="xs" />
               </div>
               <div className="modal-body stack-md">
                 <div className="glass-well stack-xs" style={{ padding: '12px 14px' }}>
@@ -463,12 +470,64 @@ export default function SuperAdminPage({ db, onToast }) {
                 )}
               </div>
               <div className="modal-foot">
-                <button type="button" className="btn btn-primary btn--sm" onClick={() => setInspectLog(null)}>Close</button>
+                <RedCloseButton onClick={() => setInspectLog(null)} size="sm" />
               </div>
             </div>
           </div>
         );
       })()}
+
+      {/* SuperAdmin Card Drilldown Popup */}
+      <CardDetailModal
+        open={Boolean(cardModal)}
+        title={cardModal?.title || ''}
+        subtitle={cardModal?.subtitle || ''}
+        onClose={() => setCardModal(null)}
+      >
+        {cardModal?.key === 'staff' ? (
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead><tr><th>Staff Member</th><th>Role</th><th className="num">Total</th><th className="num">Sensitive Edits</th></tr></thead>
+              <tbody>
+                {actorSummary.map(a => (
+                  <tr key={a.actor_id} style={{ cursor: 'pointer' }} onClick={() => setCardModal({ key: 'actor', actorId: a.actor_id, title: `${a.actor_name} — Activity History`, subtitle: `${a.actor_role} · ${a.total_actions} actions` })}>
+                    <td data-label="Staff" className="cell-title">{a.actor_name}</td>
+                    <td data-label="Role">{a.actor_role}</td>
+                    <td data-label="Total" className="num">{a.total_actions}</td>
+                    <td data-label="Sensitive" className="num text-danger cell-title">{a.sensitive_edits}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead><tr><th>Time</th><th>Staff</th><th>Activity</th><th>Summary</th><th className="num">Inspect</th></tr></thead>
+              <tbody>
+                {logs
+                  .filter(l => {
+                    if (cardModal?.key === 'sensitive') return l.severity !== 'INFO';
+                    if (cardModal?.key === 'actor') return l.actor_id === cardModal.actorId;
+                    return true;
+                  })
+                  .slice(0, 30)
+                  .map(log => (
+                    <tr key={log.id}>
+                      <td data-label="Time" className="mono secondary date-nowrap">{fmtStamp(log.timestamp)}</td>
+                      <td data-label="Staff" className="cell-title">{log.actor_name}</td>
+                      <td data-label="Activity"><span className={`badge ${log.severity === 'CRITICAL' ? 'badge--danger' : log.severity === 'WARN' ? 'badge--warn' : 'badge--neutral'}`}>{formatActionTitle(log.action_type)}</span></td>
+                      <td data-label="Summary" className="secondary">{cleanLogText(log.after_state)}</td>
+                      <td data-label="Inspect" className="num">
+                        <button type="button" className="btn btn-tint btn--xs" onClick={() => { setCardModal(null); setInspectLog(log); }}>View Log</button>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </CardDetailModal>
     </div>
   );
 }

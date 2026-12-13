@@ -3,6 +3,7 @@ import { SHOPS } from '../data/seedData';
 import { amountInWordsINR, fmtDate, fmtINR, round2, toStrips } from '../utils/pharmaMath';
 import { printElementNode } from '../utils/printDoc';
 import PrintHeader from './PrintHeader';
+import { RedCloseButton } from './ActionIcons';
 
 export default function InvoiceModal({ doc, parties, medicines = [], onClose }) {
   const sheetRef = useRef(null);
@@ -25,7 +26,7 @@ export default function InvoiceModal({ doc, parties, medicines = [], onClose }) 
             {isSale ? 'A4 GST Tax Invoice' : 'Purchase Inward Voucher'} — {doc.id}
             {doc.status === 'REVERSED' && <span className="badge badge--danger" style={{ marginLeft: 8 }}>REVERSED</span>}
           </h3>
-          <button type="button" className="btn btn-glass btn--xs" onClick={onClose}>Close</button>
+          <RedCloseButton onClick={onClose} size="xs" />
         </div>
 
         <div ref={sheetRef} className="modal-body invoice-sheet">
@@ -191,7 +192,7 @@ export default function InvoiceModal({ doc, parties, medicines = [], onClose }) 
         </div>
 
         <div className="modal-foot no-print">
-          <button type="button" className="btn btn-glass" onClick={onClose}>Close</button>
+          <RedCloseButton onClick={onClose} size="md" />
           <button type="button" className="btn btn-primary" onClick={handlePrint}>Print / Save PDF</button>
         </div>
       </div>

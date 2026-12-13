@@ -5,8 +5,9 @@ import { printElementNode } from '../utils/printDoc';
 import { hasPerm } from '../utils/permissions';
 import PrintHeader from './PrintHeader';
 import PaginationBar, { usePagination } from './PaginationBar';
+import CardDetailModal from './CardDetailModal';
 
-export default function ReportsPage({ activeShop, user, onToast }) {
+export default function ReportsPage({ activeShop, user, onOpenDoc, onToast }) {
   const isSuper = user?.role === 'SUPERADMIN';
   const canPrintReport = !user || isSuper || hasPerm(user, 'view_reports');
   const today = getTodayStr();
@@ -16,6 +17,7 @@ export default function ReportsPage({ activeShop, user, onToast }) {
   const [page, setPage] = useState(1);
   const [report, setReport] = useState({ salesRows: [], purchaseRows: [], hsnSummary: [], summary: null, pagination: null });
   const [loading, setLoading] = useState(false);
+  const [cardModal, setCardModal] = useState(null); // 'sales' | 'output_gst' | 'purchase' | 'input_gst'
   const printRef = useRef(null);
 
   async function loadReports(targetPage = page) {
@@ -106,22 +108,22 @@ export default function ReportsPage({ activeShop, user, onToast }) {
       </div>
 
       <div className="kpi-grid">
-        <div className="kpi-card">
+        <div role="button" tabIndex={0} className="kpi-card kpi-card--clickable" onClick={() => { setTab('sales'); setCardModal('sales'); }}>
           <div className="kpi-label">Net Sales (Posted)</div>
           <div className="kpi-val text-accent">{fmtINR(salesTotal)}</div>
           <div className="kpi-sub">Taxable {fmtINR(salesTaxable)}</div>
         </div>
-        <div className="kpi-card">
+        <div role="button" tabIndex={0} className="kpi-card kpi-card--clickable" onClick={() => { setTab('gst'); setCardModal('output_gst'); }}>
           <div className="kpi-label">Output GST</div>
           <div className="kpi-val">{fmtINR(salesGst)}</div>
           <div className="kpi-sub">{salesCountSum} invoices</div>
         </div>
-        <div className="kpi-card">
+        <div role="button" tabIndex={0} className="kpi-card kpi-card--clickable" onClick={() => { setTab('purchase'); setCardModal('purchase'); }}>
           <div className="kpi-label">Total Purchases</div>
           <div className="kpi-val">{fmtINR(purTotal)}</div>
           <div className="kpi-sub">Taxable {fmtINR(purTaxable)}</div>
         </div>
-        <div className="kpi-card">
+        <div role="button" tabIndex={0} className="kpi-card kpi-card--clickable" onClick={() => { setTab('purchase'); setCardModal('input_gst'); }}>
           <div className="kpi-label">Input GST Credit</div>
           <div className="kpi-val text-ok">{fmtINR(purGst)}</div>
           <div className="kpi-sub">{purCountSum} purchase bills</div>
@@ -153,7 +155,11 @@ export default function ReportsPage({ activeShop, user, onToast }) {
                   <tr><td colSpan={6} className="empty-cell">No sales in selected date range.</td></tr>
                 ) : (
                   salesPg.pageItems.map(r => (
-                    <tr key={r.id}>
+                    <tr
+                      key={r.id}
+                      style={onOpenDoc ? { cursor: 'pointer' } : undefined}
+                      onClick={() => onOpenDoc && onOpenDoc({ ...r, docType: 'SALE' })}
+                    >
                       <td data-label="Invoice #" className="mono cell-title">
                         {r.id}{' '}
                         {r.status === 'REVERSED' && <span className="badge badge--danger">REV</span>}
@@ -188,7 +194,11 @@ export default function ReportsPage({ activeShop, user, onToast }) {
                   <tr><td colSpan={6} className="empty-cell">No purchases in selected date range.</td></tr>
                 ) : (
                   purPg.pageItems.map(r => (
-                    <tr key={r.id}>
+                    <tr
+                      key={r.id}
+                      style={onOpenDoc ? { cursor: 'pointer' } : undefined}
+                      onClick={() => onOpenDoc && onOpenDoc({ ...r, docType: 'PURCHASE' })}
+                    >
                       <td data-label="Purchase #" className="mono cell-title">
                         {r.id}
                         <div className="cell-sub date-nowrap">{fmtDate(r.date)} · {r.supplier_inv_no}</div>
@@ -370,6 +380,76 @@ export default function ReportsPage({ activeShop, user, onToast }) {
           </table>
         )}
       </div>
+
+      {/* Reports Card Detail Popup */}
+      <CardDetailModal
+        open={Boolean(cardModal)}
+        title={
+          cardModal === 'sales'
+            ? 'Posted Sales Summary'
+            : cardModal === 'output_gst'
+              ? 'Output GST & HSN Tax Breakdown'
+              : cardModal === 'purchase'
+                ? 'Purchase Register Breakdown'
+                : cardModal === 'input_gst'
+                  ? 'Input GST Credit Breakdown'
+                  : ''
+        }
+        subtitle={`Period: ${fmtDate(from)} to ${fmtDate(to)}`}
+        onClose={() => setCardModal(null)}
+      >
+        {(cardModal === 'sales' || cardModal === 'output_gst') && (
+          <div className="stack-md">
+            <div className="grid-3">
+              <div className="glass-well" style={{ padding: '10px 12px' }}><div className="cell-sub">Invoices Count</div><strong>{salesCountSum}</strong></div>
+              <div className="glass-well" style={{ padding: '10px 12px' }}><div className="cell-sub">Taxable Subtotal</div><strong>{fmtINR(salesTaxable)}</strong></div>
+              <div className="glass-well" style={{ padding: '10px 12px' }}><div className="cell-sub">Total Output GST</div><strong className="text-accent">{fmtINR(salesGst)}</strong></div>
+            </div>
+            <div className="table-wrap">
+              <table className="tbl">
+                <thead><tr><th>Invoice #</th><th>Customer</th><th>Tax Type</th><th className="num">GST</th><th className="num">Total</th></tr></thead>
+                <tbody>
+                  {postedSales.slice(0, 20).map(r => (
+                    <tr key={r.id} style={onOpenDoc ? { cursor: 'pointer' } : undefined} onClick={() => { if (onOpenDoc) { setCardModal(null); onOpenDoc({ ...r, docType: 'SALE' }); } }}>
+                      <td data-label="Invoice #" className="mono cell-title">{r.id}<div className="cell-sub date-nowrap">{fmtDate(r.date)}</div></td>
+                      <td data-label="Customer">{r.party_name}</td>
+                      <td data-label="Tax" className="mono">{r.gst_type}</td>
+                      <td data-label="GST" className="num">{fmtINR(r.total_gst)}</td>
+                      <td data-label="Total" className="num cell-title">{fmtINR(r.total)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {(cardModal === 'purchase' || cardModal === 'input_gst') && (
+          <div className="stack-md">
+            <div className="grid-3">
+              <div className="glass-well" style={{ padding: '10px 12px' }}><div className="cell-sub">Purchase Bills</div><strong>{purCountSum}</strong></div>
+              <div className="glass-well" style={{ padding: '10px 12px' }}><div className="cell-sub">Taxable Purchase</div><strong>{fmtINR(purTaxable)}</strong></div>
+              <div className="glass-well" style={{ padding: '10px 12px' }}><div className="cell-sub">Input GST Credit</div><strong className="text-ok">{fmtINR(purGst)}</strong></div>
+            </div>
+            <div className="table-wrap">
+              <table className="tbl">
+                <thead><tr><th>Voucher #</th><th>Supplier</th><th>Tax Type</th><th className="num">Input GST</th><th className="num">Total</th></tr></thead>
+                <tbody>
+                  {(report.purchaseRows || []).slice(0, 20).map(r => (
+                    <tr key={r.id} style={onOpenDoc ? { cursor: 'pointer' } : undefined} onClick={() => { if (onOpenDoc) { setCardModal(null); onOpenDoc({ ...r, docType: 'PURCHASE' }); } }}>
+                      <td data-label="Voucher #" className="mono cell-title">{r.id}<div className="cell-sub date-nowrap">{fmtDate(r.date)}</div></td>
+                      <td data-label="Supplier">{r.supplier_name}</td>
+                      <td data-label="Tax" className="mono">{r.gst_type}</td>
+                      <td data-label="Input GST" className="num text-ok">{fmtINR(r.total_gst)}</td>
+                      <td data-label="Total" className="num cell-title">{fmtINR(r.total)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </CardDetailModal>
     </div>
   );
 }

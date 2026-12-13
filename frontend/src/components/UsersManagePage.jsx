@@ -11,6 +11,7 @@ import {
 } from '../utils/validation';
 import PasswordInput from './PasswordInput';
 import PaginationBar, { usePagination } from './PaginationBar';
+import { RedCloseButton } from './ActionIcons';
 
 export default function UsersManagePage({ db, user, onRefresh, onQueryChange, onToast }) {
   const isSuper = user.role === 'SUPERADMIN';
@@ -351,7 +352,7 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
           <div className="modal" style={{ maxWidth: 480 }}>
             <div className="modal-head">
               <h3 className="panel-title">Create Staff Account</h3>
-              <button type="button" className="btn btn-glass btn--xs" onClick={() => setShowAdd(false)}>Close</button>
+              <RedCloseButton onClick={() => setShowAdd(false)} size="xs" />
             </div>
             <form onSubmit={handleCreateUser}>
               <div className="modal-body stack-sm">
@@ -424,7 +425,7 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                 <h3 className="panel-title">Edit {editUser.name} ({editUser.role})</h3>
                 <div className="cell-sub">Update profile, change password, or save module permissions</div>
               </div>
-              <button type="button" className="btn btn-glass btn--xs" onClick={() => setEditUser(null)}>Close</button>
+              <RedCloseButton onClick={() => setEditUser(null)} size="xs" />
             </div>
             <form onSubmit={handleSaveEdit}>
               <div className="modal-body stack-md">

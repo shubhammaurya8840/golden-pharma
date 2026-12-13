@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { getTodayStr, daysUntil, fmtDate, fmtINR, getBatchTotalBase, getExpiryStatus, isDLExpired, round2, toStrips } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
+import { apiRequest } from '../utils/api';
+import CardDetailModal from './CardDetailModal';
 
 export default function OverviewPage({
   db,
@@ -19,6 +21,7 @@ export default function OverviewPage({
   const canSendReminder = !isSuper && (hasPerm(user, 'create_sales') || hasPerm(user, 'manage_parties'));
   const today = getTodayStr();
   const [histMode, setHistMode] = useState('sales'); // 'sales' | 'purchases'
+  const [cardModal, setCardModal] = useState(null); // { key, title, subtitle, loading, data }
   const ov = db.overview;
   const shopBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id);
   const shopInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id && i.status !== 'REVERSED');
@@ -135,11 +138,60 @@ export default function OverviewPage({
     });
   });
 
+  async function openOverviewCard(key, title, subtitle) {
+    setCardModal({ key, title, subtitle, loading: true, data: null });
+    try {
+      const data = await apiRequest(`/overview/card/${key}`);
+      setCardModal(prev => (prev && prev.key === key ? { ...prev, loading: false, data } : prev));
+    } catch (_) {
+      // Smooth local fallback when offline / mock state
+      let fallback = {};
+      if (key === 'stock') {
+        fallback = {
+          items: db.medicines.map(m => {
+            const mBatches = shopBatches.filter(b => b.medicine_id === m.id && getExpiryStatus(b.expiry_date).code !== 'EXPIRED');
+            const base = mBatches.reduce((s, b) => s + getBatchTotalBase(b, m), 0);
+            return { id: m.id, name: m.name, brand: m.brand, rack_id: m.rack_id, batch_count: mBatches.length, valid_strips: toStrips(base, m), ptr_per_strip: m.ptr_per_strip, cost_value: null };
+          })
+        };
+      } else if (key === 'today_sales') {
+        fallback = { items: todaySales };
+      } else if (key === 'parties_due') {
+        fallback = {
+          customers: db.parties.filter(p => p.type === 'Customer' && p.currentBalance !== 0).map(p => ({ ...p, current_balance: p.currentBalance })),
+          suppliers: isAdmin ? db.parties.filter(p => p.type === 'Supplier' && p.currentBalance !== 0).map(p => ({ ...p, current_balance: p.currentBalance })) : []
+        };
+      } else if (key === 'alerts') {
+        fallback = {
+          expiryBatches: expiryAlerts.map(a => ({ ...a.batch, medicine_name: a.med.name, rack_id: a.med.rack_id, tabs_per_strip: a.med.tabs_per_strip, strips_per_box: a.med.strips_per_box })),
+          lowStockMeds: lowStockMeds.map(m => ({ ...m, valid_strips: 0, min_strips: toStrips(m.min_base_qty, m) })),
+          expiredDls: db.parties.filter(p => p.type === 'Customer' && isDLExpired(p.dlExpiry)).map(p => ({ id: p.id, name: p.name, mobile: p.mobile, dl_no: p.dlNo, dl_expiry: p.dlExpiry }))
+        };
+      }
+      setCardModal(prev => (prev && prev.key === key ? { ...prev, loading: false, data: fallback } : prev));
+    }
+  }
+
+  function cardKeyProps(key, title, subtitle) {
+    return {
+      role: 'button',
+      tabIndex: 0,
+      className: 'kpi-card kpi-card--clickable',
+      onClick: () => openOverviewCard(key, title, subtitle),
+      onKeyDown: e => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openOverviewCard(key, title, subtitle);
+        }
+      }
+    };
+  }
+
   return (
     <div className="container stack-lg">
-      {/* KPI Cards */}
+      {/* KPI Cards (All Clickable -> Detail Popup) */}
       <div className="kpi-grid">
-        <div className="kpi-card">
+        <div {...cardKeyProps('stock', 'Stock Available — Medicine Breakdown', `${totalMedicines} Active Medicines in Central Inventory`)}>
           <div className="kpi-label">Stock Available</div>
           <div className="kpi-val">{totalMedicines} <span style={{ fontSize: 12, fontWeight: 500 }} className="muted">Medicines</span></div>
           <div className="kpi-sub">
@@ -149,19 +201,19 @@ export default function OverviewPage({
           </div>
         </div>
 
-        <div className="kpi-card">
+        <div {...cardKeyProps('today_sales', `Today's Sales Bills (${fmtDate(today)})`, `${todaySalesCount} Posted Bill(s) · Total ${fmtINR(todaySalesVal)}`)}>
           <div className="kpi-label">Today's Sales</div>
           <div className="kpi-val text-accent">{fmtINR(todaySalesVal)}</div>
           <div className="kpi-sub date-nowrap">{todaySalesCount} bill{todaySalesCount === 1 ? '' : 's'} today ({fmtDate(today)})</div>
         </div>
 
-        <div className="kpi-card">
+        <div {...cardKeyProps('parties_due', 'Customer Receivables & Supplier Payables', `Net Receivable ${fmtINR(totalReceivable)} · Payable ${fmtINR(totalPayable)}`)}>
           <div className="kpi-label">Receivable / Payable</div>
           <div className="kpi-val">{fmtINR(totalReceivable)}</div>
           <div className="kpi-sub">Supplier Payable: {fmtINR(totalPayable)}</div>
         </div>
 
-        <div className="kpi-card">
+        <div {...cardKeyProps('alerts', 'Stock, Expiry & Drug Licence Alerts', `${expiryAlerts.length} Expiring/Expired · ${lowStockCount} Low Stock · ${expiredDlCount} Expired DL`)}>
           <div className="kpi-label">Stock &amp; Expiry Alerts</div>
           <div className="kpi-val text-danger">{expiryAlerts.length} <span style={{ fontSize: 12, fontWeight: 500 }} className="muted">Batches</span></div>
           <div className="kpi-sub">
@@ -234,7 +286,7 @@ export default function OverviewPage({
                         ? inv.items[0].medicine_name
                         : `${inv.items[0]?.medicine_name || 'Item'} +${inv.items.length - 1} more`;
                       return (
-                        <tr key={inv.id}>
+                        <tr key={inv.id} style={{ cursor: 'pointer' }} onClick={() => onOpenDoc({ ...inv, docType: 'SALE' })}>
                           <td data-label="Bill #">
                             <div className="mono cell-title">{inv.id}</div>
                             <div className="cell-sub date-nowrap">{fmtDate(inv.date)}</div>
@@ -249,7 +301,7 @@ export default function OverviewPage({
                               : <span className="badge badge--ok">{inv.paid >= inv.total ? 'Paid' : 'Credit'}</span>}
                           </td>
                           <td data-label="Amount" className="num cell-title">{fmtINR(inv.total)}</td>
-                          <td data-label="Invoice" className="num">
+                          <td data-label="Invoice" className="num" onClick={e => e.stopPropagation()}>
                             <button type="button" className="btn btn-tint btn--xs" onClick={() => onOpenDoc({ ...inv, docType: 'SALE' })}>
                               View
                             </button>
@@ -279,7 +331,7 @@ export default function OverviewPage({
                         ? p.items[0].medicine_name
                         : `${p.items[0]?.medicine_name || 'Item'} +${p.items.length - 1} more`;
                       return (
-                        <tr key={p.id}>
+                        <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => onOpenDoc({ ...p, docType: 'PURCHASE' })}>
                           <td data-label="Pur #">
                             <div className="mono cell-title">{p.id}</div>
                             <div className="cell-sub mono date-nowrap">{fmtDate(p.date)}</div>
@@ -289,7 +341,7 @@ export default function OverviewPage({
                             <div className="cell-sub">{summary}</div>
                           </td>
                           <td data-label="Total" className="num cell-title">{fmtINR(p.total)}</td>
-                          <td data-label="Voucher" className="num">
+                          <td data-label="Voucher" className="num" onClick={e => e.stopPropagation()}>
                             <button type="button" className="btn btn-tint btn--xs" onClick={() => onOpenDoc({ ...p, docType: 'PURCHASE' })}>
                               View
                             </button>
@@ -325,7 +377,7 @@ export default function OverviewPage({
                 ) : (
                   <>
                     {expiryAlerts.map(({ batch, med, strips, st }) => (
-                      <tr key={batch.id}>
+                      <tr key={batch.id} style={{ cursor: 'pointer' }} onClick={() => openOverviewCard('alerts', 'Stock, Expiry & Drug Licence Alerts', `${expiryAlerts.length} Expiring/Expired · ${lowStockCount} Low Stock · ${expiredDlCount} Expired DL`)}>
                         <td data-label="Medicine">
                           <div className="cell-title">{med.name}</div>
                           <div className="cell-sub mono date-nowrap">{med.rack_id} · Exp {fmtDate(batch.expiry_date)}</div>
@@ -336,7 +388,7 @@ export default function OverviewPage({
                       </tr>
                     ))}
                     {lowStockMeds.map(med => (
-                      <tr key={med.id}>
+                      <tr key={med.id} style={{ cursor: 'pointer' }} onClick={() => openOverviewCard('alerts', 'Stock, Expiry & Drug Licence Alerts', `${expiryAlerts.length} Expiring/Expired · ${lowStockCount} Low Stock · ${expiredDlCount} Expired DL`)}>
                         <td data-label="Medicine">
                           <div className="cell-title">{med.name}</div>
                           <div className="cell-sub mono">{med.rack_id} · Min {toStrips(med.min_base_qty, med)} Str</div>
@@ -353,6 +405,251 @@ export default function OverviewPage({
           </div>
         </div>
       </div>
+
+      {/* Overview KPI Card Detail Popup */}
+      <CardDetailModal
+        open={Boolean(cardModal)}
+        title={cardModal?.title || ''}
+        subtitle={cardModal?.subtitle || ''}
+        loading={Boolean(cardModal?.loading)}
+        onClose={() => setCardModal(null)}
+        footerAction={
+          cardModal?.key === 'stock' || cardModal?.key === 'alerts'
+            ? { label: 'Open Inventory →', onClick: () => { setCardModal(null); onNavigate('inventory'); } }
+            : cardModal?.key === 'today_sales'
+              ? { label: 'Open Sales Bill →', onClick: () => { setCardModal(null); onNavigate('sales'); } }
+              : cardModal?.key === 'parties_due'
+                ? { label: 'Open Parties & Khata →', onClick: () => { setCardModal(null); onNavigate('parties'); } }
+                : null
+        }
+      >
+        {cardModal?.key === 'stock' && (
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Medicine &amp; Brand</th>
+                  <th>Rack</th>
+                  <th className="num">Batches</th>
+                  <th className="num">Saleable Stock</th>
+                  <th className="num">PTR / Str</th>
+                  {isAdmin && <th className="num">Cost Value</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {!(cardModal.data?.items?.length) ? (
+                  <tr><td colSpan={isAdmin ? 6 : 5} className="empty-cell">No active stock found.</td></tr>
+                ) : (
+                  cardModal.data.items.map(m => (
+                    <tr key={m.id}>
+                      <td data-label="Medicine"><div className="cell-title">{m.name}</div><div className="cell-sub">{m.brand}</div></td>
+                      <td data-label="Rack" className="mono">{m.rack_id}</td>
+                      <td data-label="Batches" className="num">{m.batch_count}</td>
+                      <td data-label="Stock" className="num cell-title">{m.valid_strips} Str</td>
+                      <td data-label="PTR" className="num">{fmtINR(m.ptr_per_strip)}</td>
+                      {isAdmin && <td data-label="Cost" className="num">{m.cost_value === null ? '—' : fmtINR(m.cost_value)}</td>}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {cardModal?.key === 'today_sales' && (
+          <div className="table-wrap">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Invoice #</th>
+                  <th>Customer</th>
+                  <th>Status</th>
+                  <th className="num">Paid</th>
+                  <th className="num">Total</th>
+                  <th className="num">Bill</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!(cardModal.data?.items?.length) ? (
+                  <tr><td colSpan={6} className="empty-cell">No posted sales bills for today yet.</td></tr>
+                ) : (
+                  cardModal.data.items.map(inv => (
+                    <tr key={inv.id}>
+                      <td data-label="Invoice #" className="mono cell-title">{inv.id}<div className="cell-sub date-nowrap">{fmtDate(inv.date)}</div></td>
+                      <td data-label="Customer" className="cell-title">{inv.party_name}</td>
+                      <td data-label="Status">
+                        <span className={`badge ${inv.paid >= inv.total ? 'badge--ok' : 'badge--warn'}`}>
+                          {inv.paid >= inv.total ? 'Paid' : 'Credit'}
+                        </span>
+                      </td>
+                      <td data-label="Paid" className="num">{fmtINR(inv.paid)}</td>
+                      <td data-label="Total" className="num cell-title">{fmtINR(inv.total)}</td>
+                      <td data-label="Bill" className="num">
+                        <button type="button" className="btn btn-tint btn--xs" onClick={() => { setCardModal(null); onOpenDoc({ ...inv, docType: 'SALE' }); }}>
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {cardModal?.key === 'parties_due' && (
+          <div className="stack-md">
+            <div>
+              <h4 className="panel-title" style={{ marginBottom: 8 }}>Customer Receivables ({cardModal.data?.customers?.length || 0})</h4>
+              <div className="table-wrap">
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th>Customer</th>
+                      <th>Mobile &amp; State</th>
+                      <th className="num">Receivable Balance</th>
+                      <th className="num">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {!(cardModal.data?.customers?.length) ? (
+                      <tr><td colSpan={4} className="empty-cell">No outstanding customer receivables.</td></tr>
+                    ) : (
+                      cardModal.data.customers.map(c => (
+                        <tr key={c.id}>
+                          <td data-label="Customer" className="cell-title">{c.name}</td>
+                          <td data-label="Contact" className="cell-sub">{c.mobile} · {c.state}</td>
+                          <td data-label="Receivable" className="num text-ok cell-title">{fmtINR(c.current_balance)}</td>
+                          <td data-label="Action" className="num">
+                            {!isSuper && (
+                              <button type="button" className="btn btn-tint btn--xs" onClick={() => { setCardModal(null); onOpenPayment && onOpenPayment(c.id); }}>
+                                + Collect
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {isAdmin && (
+              <div>
+                <h4 className="panel-title" style={{ marginBottom: 8 }}>Supplier Payables ({cardModal.data?.suppliers?.length || 0})</h4>
+                <div className="table-wrap">
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th>Supplier</th>
+                        <th>Mobile &amp; State</th>
+                        <th className="num">Payable Balance</th>
+                        <th className="num">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {!(cardModal.data?.suppliers?.length) ? (
+                        <tr><td colSpan={4} className="empty-cell">No outstanding supplier payables.</td></tr>
+                      ) : (
+                        cardModal.data.suppliers.map(s => (
+                          <tr key={s.id}>
+                            <td data-label="Supplier" className="cell-title">{s.name}</td>
+                            <td data-label="Contact" className="cell-sub">{s.mobile} · {s.state}</td>
+                            <td data-label="Payable" className="num text-warn cell-title">{fmtINR(s.current_balance)}</td>
+                            <td data-label="Action" className="num">
+                              {!isSuper && (
+                                <button type="button" className="btn btn-glass btn--xs" onClick={() => { setCardModal(null); onOpenPayment && onOpenPayment(s.id); }}>
+                                  + Pay
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {cardModal?.key === 'alerts' && (
+          <div className="stack-md">
+            <div>
+              <h4 className="panel-title" style={{ marginBottom: 6 }}>Expiring / Expired Batches ({cardModal.data?.expiryBatches?.length || 0})</h4>
+              <div className="table-wrap">
+                <table className="tbl">
+                  <thead><tr><th>Medicine &amp; Rack</th><th>Batch</th><th>Expiry</th><th className="num">Stock</th></tr></thead>
+                  <tbody>
+                    {!(cardModal.data?.expiryBatches?.length) ? (
+                      <tr><td colSpan={4} className="empty-cell">No expired or near-expiry batches.</td></tr>
+                    ) : (
+                      cardModal.data.expiryBatches.map(b => {
+                        const st = getExpiryStatus(b.expiry_date);
+                        return (
+                          <tr key={b.id}>
+                            <td data-label="Medicine"><div className="cell-title">{b.medicine_name}</div><div className="cell-sub mono">{b.rack_id}</div></td>
+                            <td data-label="Batch" className="mono">{b.batch_no}</td>
+                            <td data-label="Expiry" className="date-nowrap"><span className={`badge ${st.badge}`}>{fmtDate(b.expiry_date)} · {st.label}</span></td>
+                            <td data-label="Stock" className="num">{toStrips(getBatchTotalBase(b, b), b)} Str</td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="panel-title" style={{ marginBottom: 6 }}>Low Stock Medicines ({cardModal.data?.lowStockMeds?.length || 0})</h4>
+              <div className="table-wrap">
+                <table className="tbl">
+                  <thead><tr><th>Medicine</th><th>Rack</th><th className="num">Available</th><th className="num">Min Alert</th></tr></thead>
+                  <tbody>
+                    {!(cardModal.data?.lowStockMeds?.length) ? (
+                      <tr><td colSpan={4} className="empty-cell">No low-stock medicines.</td></tr>
+                    ) : (
+                      cardModal.data.lowStockMeds.map(m => (
+                        <tr key={m.id}>
+                          <td data-label="Medicine" className="cell-title">{m.name}</td>
+                          <td data-label="Rack" className="mono">{m.rack_id}</td>
+                          <td data-label="Available" className="num text-danger cell-title">{m.valid_strips} Str</td>
+                          <td data-label="Min" className="num">{m.min_strips} Str</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="panel-title" style={{ marginBottom: 6 }}>Expired Drug Licences ({cardModal.data?.expiredDls?.length || 0})</h4>
+              <div className="table-wrap">
+                <table className="tbl">
+                  <thead><tr><th>Customer</th><th>DL No.</th><th>Expired On</th></tr></thead>
+                  <tbody>
+                    {!(cardModal.data?.expiredDls?.length) ? (
+                      <tr><td colSpan={3} className="empty-cell">All customer Drug Licences are valid.</td></tr>
+                    ) : (
+                      cardModal.data.expiredDls.map(d => (
+                        <tr key={d.id}>
+                          <td data-label="Customer" className="cell-title">{d.name}<div className="cell-sub">{d.mobile}</div></td>
+                          <td data-label="DL No." className="mono">{d.dl_no}</td>
+                          <td data-label="Expired" className="date-nowrap"><span className="badge badge--danger">{fmtDate(d.dl_expiry)}</span></td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+      </CardDetailModal>
     </div>
   );
 }

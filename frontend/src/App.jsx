@@ -27,6 +27,8 @@ import UsersManagePage from './components/UsersManagePage';
 import SuperAdminPage from './components/SuperAdminPage';
 import InvoiceModal from './components/InvoiceModal';
 import PaymentModeDetails, { EMPTY_PAY_DETAILS, PAYMENT_MODE_OPTIONS } from './components/PaymentModeDetails';
+import SweetAlertModal from './components/SweetAlertModal';
+import { RedCloseButton } from './components/ActionIcons';
 
 const SESSION_KEY = 'golden_pharma_session_v2';
 
@@ -103,6 +105,7 @@ export default function App() {
   const [partiesInitialFilter, setPartiesInitialFilter] = useState('all');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toasts, setToasts] = useState([]);
+  const [sweetAlert, setSweetAlert] = useState(null);
   const [openDoc, setOpenDoc] = useState(null);
   const [notifOpen, setNotifOpen] = useState(false);
   const [mastersEpoch, setMastersEpoch] = useState(0);
@@ -124,12 +127,17 @@ export default function App() {
   const [partyModal, setPartyModal] = useState(null);
   const [payModal, setPayModal] = useState(null);
 
-  const toast = useCallback((msg, type = 'ok') => {
-    const id = Date.now() + Math.random();
-    setToasts(prev => [...prev, { id, msg, type }]);
-    setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
-    }, 3400);
+  const toast = useCallback((msg, type = 'ok', opts = {}) => {
+    if (opts?.banner) {
+      const id = Date.now() + Math.random();
+      setToasts(prev => [...prev, { id, msg, type }]);
+      setTimeout(() => {
+        setToasts(prev => prev.filter(t => t.id !== id));
+      }, 2800);
+      return;
+    }
+    const title = opts?.title || (type === 'err' ? 'Action Required' : type === 'info' ? 'Notice' : 'Success');
+    setSweetAlert({ id: Date.now() + Math.random(), title, msg, type });
   }, []);
 
   const fetchViewState = useCallback(async (targetTab, qOpts = {}, { silent = false } = {}) => {
@@ -255,6 +263,7 @@ export default function App() {
   useEffect(() => {
     function onKeyDown(e) {
       if (e.key !== 'Escape') return;
+      if (sweetAlert) return setSweetAlert(null);
       if (openDoc) return setOpenDoc(null);
       if (payModal) return setPayModal(null);
       if (stockModal) return setStockModal(null);
@@ -265,7 +274,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [openDoc, payModal, stockModal, medModal, partyModal, notifOpen, sidebarOpen]);
+  }, [sweetAlert, openDoc, payModal, stockModal, medModal, partyModal, notifOpen, sidebarOpen]);
 
   function handleLogin(u, token, loginPayload = {}) {
     sessionEpochRef.current += 1;
@@ -284,7 +293,7 @@ export default function App() {
     }
     setTab('overview');
     setViewQuery({ subTab: '', page: 1, limit: 12, search: '', filter: 'all' });
-    toast(`Signed in as ${u.name} (${u.title})`, 'ok');
+    toast(`Signed in as ${u.name} (${u.title})`, 'ok', { banner: true });
   }
 
   function handleSignOut() {
@@ -394,6 +403,7 @@ export default function App() {
     return (
       <>
         <LoginView onLogin={handleLogin} />
+        <SweetAlertModal alert={sweetAlert} onClose={() => setSweetAlert(null)} />
         <div className="toast-stack">
           {toasts.map(t => <div key={t.id} className={`toast toast--${t.type}`}>{t.msg}</div>)}
         </div>
@@ -1000,7 +1010,7 @@ export default function App() {
               )}
 
               {currentTab === 'reports' && canViewReports && (
-                <ReportsPage activeShop={activeShop} user={user} onToast={toast} />
+                <ReportsPage activeShop={activeShop} user={user} onOpenDoc={handleOpenDoc} onToast={toast} />
               )}
 
               {currentTab === 'users' && canManageUsers && (
@@ -1034,7 +1044,7 @@ export default function App() {
                     Mark All Read
                   </button>
                 )}
-                <button type="button" className="btn btn-glass btn--xs" onClick={() => setNotifOpen(false)}>Close</button>
+                <RedCloseButton onClick={() => setNotifOpen(false)} size="xs" />
               </div>
             </div>
             <div className="modal-body stack-sm">
@@ -1125,7 +1135,7 @@ export default function App() {
             <div className="modal" style={{ maxWidth: 480 }}>
               <div className="modal-head">
                 <h3 className="panel-title">Record Party Payment</h3>
-                <button type="button" className="btn btn-glass btn--xs" onClick={() => setPayModal(null)}>Close</button>
+                <RedCloseButton onClick={() => setPayModal(null)} size="xs" />
               </div>
               <form onSubmit={savePaymentModal}>
                 <div className="modal-body stack-sm">
@@ -1244,6 +1254,8 @@ export default function App() {
         );
       })()}
 
+      <SweetAlertModal alert={sweetAlert} onClose={() => setSweetAlert(null)} />
+
       <div className="toast-stack">
         {toasts.map(t => (
           <div key={t.id} className={`toast toast--${t.type}`}>{t.msg}</div>
@@ -1320,7 +1332,7 @@ function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast 
       <div className="modal">
         <div className="modal-head">
           <h3 className="panel-title">{partyModal.mode === 'edit' ? `Edit ${fixedType} & Drug Licence` : `Add New ${fixedType}`}</h3>
-          <button type="button" className="btn btn-glass btn--xs" onClick={onClose}>Close</button>
+          <RedCloseButton onClick={onClose} size="xs" />
         </div>
         <form onSubmit={handleSubmit}>
           <div className="modal-body stack-sm">
@@ -1452,7 +1464,7 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
       <div className="modal">
         <div className="modal-head">
           <h3 className="panel-title">{medModal.mode === 'edit' ? 'Edit Medicine' : 'Add New Medicine'}</h3>
-          <button type="button" className="btn btn-glass btn--xs" onClick={onClose}>Close</button>
+          <RedCloseButton onClick={onClose} size="xs" />
         </div>
         <form onSubmit={onSubmit}>
           <div className="modal-body stack-sm">
@@ -1665,7 +1677,7 @@ function StockBatchModal({ stockModal, db, today, onClose, onSubmit }) {
             <h3 className="panel-title">Add Batch &amp; Expiry Stock</h3>
             <div className="cell-sub">{stockModal.name} · 1 Carton = {spb} Strips</div>
           </div>
-          <button type="button" className="btn btn-glass btn--xs" onClick={onClose}>Close</button>
+          <RedCloseButton onClick={onClose} size="xs" />
         </div>
         <form onSubmit={onSubmit}>
           <div className="modal-body stack-sm">
