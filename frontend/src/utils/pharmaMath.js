@@ -51,6 +51,24 @@ export function fmtStamp(val) {
   return fmtDate(s);
 }
 
+export function fmtAddedAgo(ts) {
+  if (!ts) return '';
+  const dt = new Date(ts);
+  if (Number.isNaN(dt.getTime())) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000));
+  if (diffSec < 120) return 'Just added';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins} ${mins === 1 ? 'min' : 'mins'} ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} ${hrs === 1 ? 'hr' : 'hrs'} ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return `${days} ${days === 1 ? 'day' : 'days'} ago`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months} ${months === 1 ? 'month' : 'months'} ago`;
+  const yrs = Math.floor(months / 12);
+  return `${yrs} ${yrs === 1 ? 'yr' : 'yrs'} ago`;
+}
+
 export function getExpiryStatus(expDate) {
   const d = daysUntil(expDate);
   if (d < 0) return { code: 'EXPIRED', label: 'Expired', badge: 'badge--danger', days: d };

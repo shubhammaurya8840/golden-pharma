@@ -68,6 +68,8 @@ export async function ensureSchema() {
       await pool.query("ALTER TABLE day_closings ADD CONSTRAINT day_closings_status_check CHECK (status IN ('PENDING', 'MISMATCHED', 'RECONCILED', 'REJECTED'))");
       await pool.query('ALTER TABLE notifications DROP CONSTRAINT IF EXISTS notifications_type_check');
       await pool.query("ALTER TABLE notifications ADD CONSTRAINT notifications_type_check CHECK (type IN ('APPROVAL', 'EOD', 'ALERT', 'SECURITY', 'INFO', 'REMINDER'))");
+      await pool.query('ALTER TABLE batches ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()');
+      await pool.query('CREATE INDEX IF NOT EXISTS idx_batches_created ON batches (shop_id, created_at DESC, id DESC)');
     })();
   }
   return initPromise;

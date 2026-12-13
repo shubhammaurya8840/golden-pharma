@@ -43,16 +43,102 @@ const INDIAN_STATES = [
   ['38', 'Ladakh', 'Union Territory']
 ];
 
+const PHARMA_CATEGORIES = [
+  ['CAT-1', 'Pain & Fever'],
+  ['CAT-2', 'Antibiotics'],
+  ['CAT-3', 'Gastric & PPI'],
+  ['CAT-4', 'Vitamins & Supplements'],
+  ['CAT-5', 'General Medicine'],
+  ['CAT-6', 'Cardiac & Diabetic'],
+  ['CAT-7', 'Syrup & Drops'],
+  ['CAT-8', 'Surgical & First Aid']
+];
+
+const PHARMA_RACKS = [
+  ['RCK-A01', 'RACK-A01', 'Rack A-01 (Main Shelf)'],
+  ['RCK-A08', 'RACK-A08', 'Rack A-08 (Capsules / PPI)'],
+  ['RCK-A12', 'RACK-A12', 'Rack A-12 (Analgesics)'],
+  ['RCK-B01', 'RACK-B01', 'Rack B-01 (General)'],
+  ['RCK-B04', 'RACK-B04', 'Rack B-04 (Antibiotics)'],
+  ['RCK-C02', 'RACK-C02', 'Rack C-02 (Macrolides)'],
+  ['RCK-D01', 'RACK-D01', 'Rack D-01 (Supplements)']
+];
+
+const GST_SLABS = [
+  [0, '0% (Exempt)'],
+  [5, '5% (Essential Medicine)'],
+  [12, '12% (Standard Pharma)'],
+  [18, '18% (Supplements / Topical)'],
+  [28, '28% (Special Category)']
+];
+
+const PHARMA_HSN_MASTER = [
+  ['30049099', 'Allopathic Medicaments (Other)', 12],
+  ['30041030', 'Penicillins & Beta-Lactam Antibiotics', 12],
+  ['30042019', 'Macrolide Antibiotics (Azithromycin)', 12],
+  ['30045090', 'Vitamins & Mineral Preparations', 12],
+  ['30044990', 'Alkaloid Medicaments', 12],
+  ['30043110', 'Insulin & Hormone Formulations', 5],
+  ['30039090', 'Unmeasured Bulk Medicaments', 12],
+  ['30022019', 'Vaccines for Human Medicine', 5],
+  ['30021500', 'Immunological Products / Biologics', 5],
+  ['30059090', 'Wadding, Gauze & Bandages', 12],
+  ['30061010', 'Sterile Surgical Sutures & Dressings', 12],
+  ['21069099', 'Nutraceuticals & Protein Supplements', 18],
+  ['33049990', 'Medicated Skin / Topical Creams', 18],
+  ['38089400', 'Medical Disinfectants & Sanitizers', 18],
+  ['40141010', 'Contraceptives (Exempt)', 0],
+  ['3004', 'Chapter 3004 — Packaged Medicaments (Default)', 12],
+  ['3002', 'Chapter 3002 — Vaccines & Sera (Default)', 5],
+  ['3003', 'Chapter 3003 — Medicaments (Default)', 12],
+  ['3005', 'Chapter 3005 — Surgical Bandages (Default)', 12],
+  ['3006', 'Chapter 3006 — Pharmaceutical Goods (Default)', 12],
+  ['2106', 'Chapter 2106 — Dietary Supplements (Default)', 18],
+  ['3304', 'Chapter 3304 — Medicated Topicals (Default)', 18]
+];
+
 let seedPromise = null;
 
 export async function ensureSeeded() {
   if (!seedPromise) {
     seedPromise = (async () => {
-      // Always ensure Indian States Master Table is seeded even on existing databases
+      // Always ensure Indian States + Pharma Masters (Categories, Racks, GST Slabs, HSN Codes) exist on existing DBs
       for (const [code, name, stType] of INDIAN_STATES) {
         await query(
           `INSERT INTO states (code, name, state_type) VALUES ($1, $2, $3) ON CONFLICT (code) DO NOTHING`,
           [code, name, stType]
+        );
+      }
+      for (const [cid, cname] of PHARMA_CATEGORIES) {
+        const exists = await query('SELECT id FROM medicine_categories WHERE LOWER(TRIM(name)) = LOWER($1) LIMIT 1', [cname]);
+        if (!exists.rows[0]) {
+          await query('INSERT INTO medicine_categories (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING', [cid, cname]);
+        }
+      }
+      for (const [rid, rcode, rlabel] of PHARMA_RACKS) {
+        await query(
+          'INSERT INTO rack_master (id, code, label) VALUES ($1, $2, $3) ON CONFLICT (code) DO NOTHING',
+          [rid, rcode, rlabel]
+        );
+      }
+      // Sync any existing racks from medicines into rack_master safely
+      await query(
+        `INSERT INTO rack_master (id, code, label)
+         SELECT 'RCK-' || SUBSTRING(MD5(UPPER(TRIM(rack_id))) FOR 6), UPPER(TRIM(rack_id)), UPPER(TRIM(rack_id))
+         FROM medicines
+         WHERE TRIM(rack_id) <> ''
+         ON CONFLICT (code) DO NOTHING`
+      );
+      for (const [rate, lbl] of GST_SLABS) {
+        await query(
+          'INSERT INTO gst_slabs (rate, label) VALUES ($1, $2) ON CONFLICT (rate) DO NOTHING',
+          [rate, lbl]
+        );
+      }
+      for (const [hcode, hdesc, hgst] of PHARMA_HSN_MASTER) {
+        await query(
+          'INSERT INTO hsn_master (hsn_code, description, gst_rate) VALUES ($1, $2, $3) ON CONFLICT (hsn_code) DO NOTHING',
+          [hcode, hdesc, hgst]
         );
       }
 

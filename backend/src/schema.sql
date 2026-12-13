@@ -40,6 +40,27 @@ CREATE TABLE IF NOT EXISTS medicine_categories (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS rack_master (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL DEFAULT '',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS gst_slabs (
+  rate NUMERIC(5,2) PRIMARY KEY,
+  label TEXT NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+CREATE TABLE IF NOT EXISTS hsn_master (
+  hsn_code TEXT PRIMARY KEY,
+  description TEXT NOT NULL,
+  gst_rate NUMERIC(5,2) NOT NULL DEFAULT 12,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE
+);
+
 CREATE TABLE IF NOT EXISTS medicines (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -73,6 +94,7 @@ CREATE TABLE IF NOT EXISTS batches (
   sealed_cartons INT NOT NULL DEFAULT 0 CHECK (sealed_cartons >= 0),
   open_base_qty INT NOT NULL DEFAULT 0 CHECK (open_base_qty >= 0),
   carton_barcode TEXT DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (shop_id, medicine_id, batch_no)
 );

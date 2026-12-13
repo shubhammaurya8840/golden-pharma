@@ -605,7 +605,7 @@ export default function PurchasePage({
           </div>
 
           <div>
-            <button type="button" className="btn-link" onClick={addEmptyRow}>+ Add Medicine Row</button>
+            <button type="button" className="btn btn-tint btn--sm" onClick={addEmptyRow}>+ Add More Medicine</button>
           </div>
 
           <div className="toolbar" style={{ paddingTop: 12, borderTop: '1px solid var(--line-subtle)', alignItems: 'flex-end' }}>

@@ -104,6 +104,8 @@ export default function App() {
   const [toasts, setToasts] = useState([]);
   const [openDoc, setOpenDoc] = useState(null);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [mastersEpoch, setMastersEpoch] = useState(0);
+  const [lastAddedSupplierId, setLastAddedSupplierId] = useState('');
   const sessionEpochRef = React.useRef(0);
   const sessionVerifiedRef = React.useRef(false);
   const statesLoadedRef = React.useRef(false);
@@ -344,6 +346,9 @@ export default function App() {
   }
 
   const updateViewQuery = useCallback(patch => {
+    if (patch?.subTab && activeTabRef.current === 'inventory') {
+      setInvInitialView(patch.subTab);
+    }
     setViewQuery(prev => ({ ...prev, ...patch }));
   }, []);
 
@@ -645,7 +650,7 @@ export default function App() {
     const ptrStrip = Number(f.saleRateStrip?.value) || Number(stockModal.ptr_per_strip) || 50;
     const payload = {
       medicine_id: stockModal.id,
-      batch_no: f.batchNo.value.trim().toUpperCase(),
+      batch_no: 'AUTO',
       expiry_date: f.expiryDate.value,
       cartons,
       strips,
@@ -654,8 +659,9 @@ export default function App() {
       pts_per_base: round2(ptrStrip / tps)
     };
     try {
-      await apiRequest('/inventory/batches', { method: 'POST', body: JSON.stringify(payload) });
-      toast(`Added stock batch ${payload.batch_no} (Exp ${fmtDate(payload.expiry_date)}) to ${stockModal.name}.`, 'ok');
+      const res = await apiRequest('/inventory/batches', { method: 'POST', body: JSON.stringify(payload) });
+      const createdNo = res.batch?.batch_no || 'Auto';
+      toast(`Added stock batch ${createdNo} (Exp ${fmtDate(payload.expiry_date)}) to ${stockModal.name}.`, 'ok');
       setStockModal(null);
       await refreshState({ silent: true });
     } catch (err) {
@@ -670,8 +676,12 @@ export default function App() {
         await apiRequest(`/parties/${partyModal.data.id}`, { method: 'PUT', body: JSON.stringify(payload) });
         toast(`Updated ${payload.name}.`, 'ok');
       } else {
-        await apiRequest('/parties', { method: 'POST', body: JSON.stringify(payload) });
+        const res = await apiRequest('/parties', { method: 'POST', body: JSON.stringify(payload) });
         toast(`Added ${payload.name} (${payload.type}).`, 'ok');
+        if (payload.type === 'Supplier' && res.party?.id) {
+          setLastAddedSupplierId(res.party.id);
+        }
+        setMastersEpoch(n => n + 1);
       }
       setPartyModal(null);
       await refreshState({ silent: true });
@@ -869,7 +879,7 @@ export default function App() {
                   onAddMedicinesBatch={handleAddMedicinesBatch}
                   onQueryChange={updateViewQuery}
                   onOpenAddSupplier={() => openPartyModal({ mode: 'add', defaultType: 'Supplier', data: null })}
-                  onOpenAddMedicine={() => openMedicineModal({ mode: 'add', data: null })}
+                  onOpenAddMedicine={() => navigateTo('inventory', { subTab: 'add' })}
                   onOpenDoc={handleOpenDoc}
                   onToast={toast}
                 />
@@ -886,9 +896,14 @@ export default function App() {
                   onInspectQuarantine={handleInspectQuarantine}
                   onQueryChange={updateViewQuery}
                   onFetchMedicineDetail={medId => apiRequest(`/inventory/medicines/${medId}/detail`)}
-                  onOpenAddMedicine={() => openMedicineModal({ mode: 'add', data: null })}
+                  onOpenAddMedicine={openPageFn => openPageFn()}
                   onOpenEditMedicine={m => openMedicineModal({ mode: 'edit', data: m })}
                   onOpenAddStock={m => setStockModal(m)}
+                  onOpenAddSupplier={() => openPartyModal({ mode: 'add', defaultType: 'Supplier', data: null })}
+                  onRefreshInventory={() => refreshState({ silent: true })}
+                  mastersEpoch={mastersEpoch}
+                  lastAddedSupplierId={lastAddedSupplierId}
+                  onToast={toast}
                 />
               )}
 
@@ -1602,11 +1617,6 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
           </div>
           <div className="modal-foot">
             <button type="button" className="btn btn-glass" onClick={onClose}>Cancel</button>
-            {medModal.mode === 'add' && (
-              <button type="submit" data-next="stock" className="btn btn-tint">
-                Save &amp; Add Stock Batch
-              </button>
-            )}
             <button type="submit" className="btn btn-primary">Save Medicine</button>
           </div>
         </form>
@@ -1647,8 +1657,10 @@ function StockBatchModal({ stockModal, db, today, onClose, onSubmit }) {
             </div>
             <div className="grid-2">
               <div className="field">
-                <label className="label">Batch No.</label>
-                <input name="batchNo" required className="input mono" placeholder="e.g. BT-2612" />
+                <label className="label">Batch ID</label>
+                <div className="input mono" style={{ display: 'flex', alignItems: 'center', color: 'var(--accent)', fontWeight: 600 }}>
+                  Auto-generated sequentially
+                </div>
               </div>
               <div className="field">
                 <label className="label">Expiry Date</label>

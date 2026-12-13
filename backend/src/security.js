@@ -150,7 +150,8 @@ export function sanitizeBatchForUser(batch, user) {
     pts_per_base: Number(batch.pts_per_base),
     sealed_cartons: Number(batch.sealed_cartons),
     open_base_qty: Number(batch.open_base_qty),
-    carton_barcode: batch.carton_barcode || ''
+    carton_barcode: batch.carton_barcode || '',
+    created_at: batch.created_at || batch.updated_at || null
   };
 }
 

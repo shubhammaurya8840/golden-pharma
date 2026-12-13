@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  fmtAddedAgo,
   fmtDate,
   getTodayStr,
   fmtINR,
@@ -12,6 +13,7 @@ import {
 } from '../utils/pharmaMath';
 import { printElementNode } from '../utils/printDoc';
 import { hasPerm } from '../utils/permissions';
+import AddMedicineIntakePage from './AddMedicineIntakePage';
 import PrintHeader from './PrintHeader';
 import PaginationBar, { usePagination } from './PaginationBar';
 
@@ -26,7 +28,12 @@ export default function InventoryPage({
   onFetchMedicineDetail,
   onOpenAddMedicine,
   onOpenEditMedicine,
-  onOpenAddStock
+  onOpenAddStock,
+  onOpenAddSupplier,
+  onRefreshInventory,
+  mastersEpoch = 0,
+  lastAddedSupplierId = '',
+  onToast
 }) {
   const isSuper = user.role === 'SUPERADMIN';
   const canEditInv = !isSuper && hasPerm(user, 'edit_inventory');
@@ -96,7 +103,12 @@ export default function InventoryPage({
       return { b, med, totalBase, st, isLow };
     })
     .filter(Boolean)
-    .filter(r => r.totalBase > 0);
+    .filter(r => r.totalBase > 0)
+    .sort((a, b) => {
+      if (srvMode) return 0;
+      const tDiff = new Date(b.b.created_at || 0).getTime() - new Date(a.b.created_at || 0).getTime();
+      return tDiff !== 0 ? tDiff : String(b.b.id).localeCompare(String(a.b.id));
+    });
 
   const filteredBatches = srvMode
     ? rows
@@ -140,6 +152,7 @@ export default function InventoryPage({
   function switchInvTab(nextView) {
     setView(nextView);
     setSearch('');
+    if (nextView === 'add') return;
     if (onQueryChange) {
       onQueryChange({
         subTab: nextView,
@@ -173,6 +186,23 @@ export default function InventoryPage({
   const masterTabCount = db.invCounts ? db.invCounts.master : db.medicines.length;
   const qrnTabCount = db.invCounts ? db.invCounts.quarantinePending : shopQuarantine.filter(q => q.status === 'QUARANTINE').length;
 
+  if (view === 'add') {
+    return (
+      <AddMedicineIntakePage
+        db={db}
+        mastersEpoch={mastersEpoch}
+        lastAddedSupplierId={lastAddedSupplierId}
+        onBack={() => switchInvTab('batches')}
+        onOpenAddSupplier={onOpenAddSupplier}
+        onCompleted={async () => {
+          if (onRefreshInventory) await onRefreshInventory();
+          switchInvTab('batches');
+        }}
+        onToast={onToast || (() => {})}
+      />
+    );
+  }
+
   return (
     <div className="container stack-md">
       <div className="toolbar">
@@ -200,8 +230,8 @@ export default function InventoryPage({
               type="button"
               className="btn btn-primary btn--sm"
               disabled={!canEditInv}
-              title={canEditInv ? 'Add new medicine' : 'View only — permission disabled by Super Admin'}
-              onClick={onOpenAddMedicine}
+              title={canEditInv ? 'Add new medicine from supplier' : 'View only — permission disabled by Super Admin'}
+              onClick={() => (onOpenAddMedicine ? onOpenAddMedicine(() => setView('add')) : setView('add'))}
             >
               + Add Medicine
             </button>
@@ -269,6 +299,7 @@ export default function InventoryPage({
                         batchesPg.pageItems.map(({ b, med, totalBase, st, isLow }) => {
                           const tps = Math.max(1, Number(med.tabs_per_strip) || 1);
                           const totalStr = toStrips(totalBase, med);
+                          const ago = fmtAddedAgo(b.created_at);
                           return (
                             <tr key={b.id} style={{ cursor: 'pointer' }} onClick={() => openInspect(med, b.id)}>
                               <td data-label="Medicine">
@@ -283,14 +314,21 @@ export default function InventoryPage({
                                 <div className="cell-sub mono">{med.rack_id}</div>
                               </td>
                               <td data-label="Batch & Expiry">
-                                <button
-                                  type="button"
-                                  className="btn-link mono cell-title"
-                                  style={{ textAlign: 'left', padding: 0 }}
-                                  onClick={e => { e.stopPropagation(); openInspect(med, b.id); }}
-                                >
-                                  {b.batch_no}
-                                </button>
+                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                  <button
+                                    type="button"
+                                    className="btn-link mono cell-title"
+                                    style={{ textAlign: 'left', padding: 0 }}
+                                    onClick={e => { e.stopPropagation(); openInspect(med, b.id); }}
+                                  >
+                                    {b.batch_no}
+                                  </button>
+                                  {ago && (
+                                    <span className={`badge ${ago === 'Just added' ? 'badge--accent' : 'badge--neutral'}`}>
+                                      {ago}
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="cell-sub date-nowrap">{fmtDate(b.expiry_date)} <span className={`badge ${st.badge}`}>{st.label}</span></div>
                               </td>
                               <td data-label="Stock" className={`num ${isLow ? 'text-danger' : ''}`}>
@@ -371,13 +409,22 @@ export default function InventoryPage({
                     .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
                   const validBatches = medBatches.filter(b => getExpiryStatus(b.expiry_date).code !== 'EXPIRED');
                   const validBase = validBatches.reduce((s, b) => s + getBatchTotalBase(b, m), 0);
+                  const latestBatch = medBatches.slice().sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0))[0] || null;
                   const nearest = validBatches[0] || medBatches[0] || null;
                   const nearestSt = nearest ? getExpiryStatus(nearest.expiry_date) : null;
+                  const latestAgo = fmtAddedAgo(latestBatch?.created_at || m.created_at);
 
                   return (
                     <tr key={m.id} onClick={() => openInspect(m, null)} style={{ cursor: 'pointer' }}>
                       <td data-label="Medicine">
-                        <div className="cell-title" style={{ color: 'var(--accent)' }}>{m.name}</div>
+                        <div className="cell-title" style={{ color: 'var(--accent)' }}>
+                          {m.name}
+                          {latestAgo && (
+                            <span className={`badge ${latestAgo === 'Just added' ? 'badge--accent' : 'badge--neutral'}`} style={{ marginLeft: 6 }}>
+                              {latestAgo}
+                            </span>
+                          )}
+                        </div>
                         <div className="cell-sub">{m.brand}{m.category ? ` · ${m.category}` : ''}</div>
                       </td>
                       <td data-label="Rack & Pack" className="mono">
@@ -822,6 +869,7 @@ export default function InventoryPage({
                             const tot = getBatchTotalBase(b, med);
                             const batchPtr = round2((Number(b.pts_per_base) || 0) * tps);
                             const isPicked = b.id === activeSelectedBatch?.id;
+                            const bAgo = fmtAddedAgo(b.created_at);
                             return (
                               <tr
                                 key={b.id}
@@ -833,6 +881,11 @@ export default function InventoryPage({
                               >
                                 <td data-label="Batch" className="mono cell-title">
                                   {b.batch_no}
+                                  {bAgo && (
+                                    <span className={`badge ${bAgo === 'Just added' ? 'badge--accent' : 'badge--neutral'}`} style={{ marginLeft: 6 }}>
+                                      {bAgo}
+                                    </span>
+                                  )}
                                   {isPicked && <span className="badge badge--accent" style={{ marginLeft: 6 }}>Selected</span>}
                                 </td>
                                 <td data-label="Expiry" className="date-nowrap">{fmtDate(b.expiry_date)} <span className={`badge ${st.badge}`}>{st.label}</span></td>

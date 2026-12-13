@@ -434,7 +434,7 @@ export async function loadInventorySlice(user, qParams) {
     ]);
     const medIds = medRes.rows.map(m => m.id);
     const batchRes = medIds.length
-      ? await query("SELECT * FROM batches WHERE shop_id = 'SHOP-1' AND medicine_id = ANY($1::text[]) AND (sealed_cartons > 0 OR open_base_qty > 0)", [medIds])
+      ? await query("SELECT * FROM batches WHERE shop_id = 'SHOP-1' AND medicine_id = ANY($1::text[]) AND (sealed_cartons > 0 OR open_base_qty > 0) ORDER BY created_at DESC, id DESC", [medIds])
       : { rows: [] };
     return {
       medicines: medRes.rows.map(mapMedRow),
@@ -514,7 +514,7 @@ export async function loadInventorySlice(user, qParams) {
        FROM batches b
        JOIN medicines m ON m.id = b.medicine_id
        WHERE ${sqlWhere}
-       ORDER BY b.expiry_date ASC, b.id DESC
+       ORDER BY b.created_at DESC, b.id DESC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, limit, offset]
     )
