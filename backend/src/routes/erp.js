@@ -32,6 +32,15 @@ import {
   parsePageParams
 } from './stateViews.js';
 import { getTodayStr, addDays, getBatchTotalBase, isDLExpired, round2, tabsPerCarton } from '../utils/pharmaMath.js';
+import {
+  cleanText,
+  validateBusinessName,
+  validateDlNo,
+  validateGstin,
+  validateMobile,
+  validatePersonName,
+  validateUsername
+} from '../utils/validation.js';
 
 export const erpRouter = express.Router();
 
@@ -1210,8 +1219,13 @@ erpRouter.post('/day-closings', requireAuth, requirePermission('submit_eod'), as
   try {
     const shopId = req.body?.shop_id || 'SHOP-1';
     const targetDate = String(req.body?.business_date || getTodayStr());
-    const actualCash = round2(Number(req.body?.actual_cash) || 0);
-    const actualUpi = round2(Number(req.body?.actual_upi) || 0);
+    const actualCashRaw = Number(req.body?.actual_cash ?? 0);
+    const actualUpiRaw = Number(req.body?.actual_upi ?? 0);
+    if (!Number.isFinite(actualCashRaw) || actualCashRaw < 0 || !Number.isFinite(actualUpiRaw) || actualUpiRaw < 0) {
+      return res.status(400).json({ error: 'Closing Cash and UPI amounts must be non-negative numbers.' });
+    }
+    const actualCash = round2(actualCashRaw);
+    const actualUpi = round2(actualUpiRaw);
     const note = String(req.body?.note || '').trim();
 
     const closing = await withTx(async client => {
@@ -1513,20 +1527,33 @@ async function resolveMasterState(client, rawState, rawCode, gstin, fallbackName
 erpRouter.post('/parties', requireAuth, requirePermission('manage_parties'), async (req, res, next) => {
   try {
     const p = req.body || {};
-    const name = String(p.name || '').trim();
-    if (!name || !['Customer', 'Supplier'].includes(p.type)) {
-      return res.status(400).json({ error: 'Valid party name and type are required.' });
+    const name = cleanText(p.name);
+    const mobile = String(p.mobile || '').trim();
+    const gstin = String(p.gstin || '').trim().toUpperCase();
+    const dlNo = cleanText(p.dlNo);
+    if (!['Customer', 'Supplier'].includes(p.type)) {
+      return res.status(400).json({ error: 'Party type must be Customer or Supplier.' });
     }
+    const err =
+      validateBusinessName(name, 'Party name') ||
+      validateMobile(mobile) ||
+      validateGstin(gstin) ||
+      validateDlNo(dlNo);
+    if (err) return res.status(400).json({ error: err });
+    const openingNum = Number(p.openingBalance ?? 0);
+    if (!Number.isFinite(openingNum)) {
+      return res.status(400).json({ error: 'Opening balance must be a valid number.' });
+    }
+
     const party = await withTx(async client => {
       const id = `P-${Date.now().toString().slice(-5)}-${crypto.randomBytes(1).toString('hex')}`;
-      const gstin = String(p.gstin || '').trim().toUpperCase();
-      const opening = round2(Number(p.openingBalance) || 0);
+      const opening = round2(openingNum);
       const scope = req.user.panel_scope === 'RETAIL' ? 'RETAIL' : (p.panel_scope || 'WHOLESALE');
       const stInfo = await resolveMasterState(client, p.state, p.stateCode || p.state_code, gstin);
       await client.query(
         `INSERT INTO parties (id, shop_id, panel_scope, name, type, mobile, state, state_code, gstin, dl_no, dl_expiry, opening_balance, current_balance)
          VALUES ($1,'SHOP-1',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)`,
-        [id, scope, name, p.type, String(p.mobile || ''), stInfo.state, stInfo.stateCode, gstin, String(p.dlNo || ''), String(p.dlExpiry || addDays(getTodayStr(), 365)), opening]
+        [id, scope, name, p.type, mobile, stInfo.state, stInfo.stateCode, gstin, dlNo, String(p.dlExpiry || addDays(getTodayStr(), 365)), opening]
       );
       await writeAuditAndNotify(client, {
         user: req.user,
@@ -1537,7 +1564,7 @@ erpRouter.post('/parties', requireAuth, requirePermission('manage_parties'), asy
         severity: 'WARN',
         before_state: 'New Party',
         after_state: `Added ${p.type}: ${name} (${stInfo.state})`,
-        after_json: { id, name, type: p.type, state: stInfo.state, state_code: stInfo.stateCode, gstin, dlNo: p.dlNo }
+        after_json: { id, name, type: p.type, mobile, state: stInfo.state, state_code: stInfo.stateCode, gstin, dlNo }
       });
       return { id, name, state: stInfo.state, stateCode: stInfo.stateCode };
     });
@@ -1555,14 +1582,28 @@ erpRouter.put('/parties/:id', requireAuth, requirePermission('manage_parties'), 
       const cur = curRes.rows[0];
       if (!cur) throw Object.assign(new Error('Party not found.'), { status: 404 });
 
+      const nextName = cleanText(p.name ?? cur.name);
+      const nextMobile = String(p.mobile ?? cur.mobile).trim();
       const gstin = String(p.gstin ?? cur.gstin).trim().toUpperCase();
-      const opening = round2(Number(p.openingBalance ?? cur.opening_balance));
+      const nextDlNo = cleanText(p.dlNo ?? cur.dl_no);
+      const valErr =
+        validateBusinessName(nextName, 'Party name') ||
+        validateMobile(nextMobile) ||
+        validateGstin(gstin) ||
+        validateDlNo(nextDlNo);
+      if (valErr) throw Object.assign(new Error(valErr), { status: 400 });
+
+      const openingNum = Number(p.openingBalance ?? cur.opening_balance);
+      if (!Number.isFinite(openingNum)) {
+        throw Object.assign(new Error('Opening balance must be a valid number.'), { status: 400 });
+      }
+      const opening = round2(openingNum);
       const stInfo = await resolveMasterState(client, p.state ?? cur.state, p.stateCode ?? p.state_code, gstin, cur.state, cur.state_code);
       await client.query(
         `UPDATE parties
          SET name=$1, mobile=$2, state=$3, state_code=$4, gstin=$5, dl_no=$6, dl_expiry=$7, opening_balance=$8
          WHERE id=$9`,
-        [String(p.name ?? cur.name).trim(), String(p.mobile ?? cur.mobile), stInfo.state, stInfo.stateCode, gstin, String(p.dlNo ?? cur.dl_no), String(p.dlExpiry ?? cur.dl_expiry), opening, cur.id]
+        [nextName, nextMobile, stInfo.state, stInfo.stateCode, gstin, nextDlNo, String(p.dlExpiry ?? cur.dl_expiry), opening, cur.id]
       );
       const newBal = await recalcPartySql(client, cur.id);
 
@@ -1574,9 +1615,9 @@ erpRouter.put('/parties/:id', requireAuth, requirePermission('manage_parties'), 
         entity_id: cur.id,
         severity: 'WARN',
         before_state: `${cur.name} · DL ${cur.dl_no || 'N/A'}`,
-        after_state: `Updated ${p.name ?? cur.name} (Opening Bal ₹${opening.toFixed(2)})`,
+        after_state: `Updated ${nextName} (Opening Bal ₹${opening.toFixed(2)})`,
         before_json: cur,
-        after_json: { ...p, current_balance: newBal }
+        after_json: { ...p, name: nextName, mobile: nextMobile, dlNo: nextDlNo, current_balance: newBal }
       });
     });
     res.json({ ok: true });
@@ -1644,12 +1685,19 @@ erpRouter.post('/users', requireAuth, requireRole('SUPERADMIN'), async (req, res
     const p = req.body || {};
     const username = String(p.username || '').trim().toLowerCase();
     const password = String(p.password || '').trim();
-    const name = String(p.name || '').trim();
+    const name = cleanText(p.name);
     const role = String(p.role || 'OPERATOR').toUpperCase();
     const scope = String(p.panel_scope || 'WHOLESALE').toUpperCase();
+    const defaultTitle = role === 'ADMIN' ? 'Admin' : scope === 'RETAIL' ? 'Retail Staff' : 'Sales Manager';
+    const title = cleanText(p.title || defaultTitle);
 
-    if (!username || !password || !name) {
-      return res.status(400).json({ error: 'Name, username, and password are required.' });
+    const err =
+      validatePersonName(name, 'Full name') ||
+      validateBusinessName(title, 'Display title') ||
+      validateUsername(username);
+    if (err) return res.status(400).json({ error: err });
+    if (password.length < 5) {
+      return res.status(400).json({ error: 'Password must be at least 5 characters.' });
     }
     if (!['ADMIN', 'OPERATOR'].includes(role)) {
       return res.status(400).json({ error: 'Role must be ADMIN or OPERATOR.' });
@@ -1661,7 +1709,6 @@ erpRouter.post('/users', requireAuth, requireRole('SUPERADMIN'), async (req, res
 
     const user = await withTx(async client => {
       const id = `USR-${Date.now().toString().slice(-5)}`;
-      const title = String(p.title || (role === 'ADMIN' ? 'Admin' : scope === 'RETAIL' ? 'Retail Staff' : 'Sales Manager')).trim();
       const pwEnc = encryptPassword(password);
       const ins = await client.query(
         `INSERT INTO users (id, username, password_hash, password_enc, role, panel_scope, name, title, is_active, permissions)
@@ -1696,14 +1743,22 @@ erpRouter.put('/users/:id', requireAuth, requireRole('SUPERADMIN'), async (req, 
       const cur = curRes.rows[0];
       if (!cur) throw Object.assign(new Error('User not found.'), { status: 404 });
 
-      const nextName = String(p.name ?? cur.name).trim() || cur.name;
-      const nextTitle = String(p.title ?? cur.title).trim() || cur.title;
-      const nextUsername = p.username ? String(p.username).trim().toLowerCase() : cur.username;
+      const nextName = p.name !== undefined ? cleanText(p.name) : cur.name;
+      const nextTitle = p.title !== undefined ? cleanText(p.title) : cur.title;
+      const nextUsername = p.username !== undefined ? String(p.username).trim().toLowerCase() : cur.username;
+      const newPwPlain = String(p.password || '').trim();
+
+      const valErr =
+        (p.name !== undefined ? validatePersonName(nextName, 'Full name') : '') ||
+        (p.title !== undefined ? validateBusinessName(nextTitle, 'Display title') : '') ||
+        (p.username !== undefined ? validateUsername(nextUsername) : '') ||
+        (newPwPlain && newPwPlain.length < 5 ? 'Password must be at least 5 characters.' : '');
+      if (valErr) throw Object.assign(new Error(valErr), { status: 400 });
+
       const nextScope = p.panel_scope ? String(p.panel_scope).toUpperCase() : cur.panel_scope;
       const nextActive = typeof p.is_active === 'boolean'
         ? (cur.id === req.user.id ? true : p.is_active)
         : cur.is_active;
-      const newPwPlain = String(p.password || '').trim();
       const nextPwHash = newPwPlain ? hashPassword(newPwPlain) : cur.password_hash;
       const nextPwEnc = newPwPlain ? encryptPassword(newPwPlain) : (cur.password_enc || '');
       const nextPerms = p.permissions && typeof p.permissions === 'object'

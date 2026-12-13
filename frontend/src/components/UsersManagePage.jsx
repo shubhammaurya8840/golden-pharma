@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
 import { apiRequest } from '../utils/api';
 import { PERMISSION_CATALOG, defaultPermissionsForRole, resolvePermissions } from '../utils/permissions';
+import {
+  sanitizeBusinessName,
+  sanitizePersonName,
+  sanitizeUsername,
+  validateBusinessName,
+  validatePersonName,
+  validateUsername
+} from '../utils/validation';
 import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function UsersManagePage({ db, user, onRefresh, onQueryChange, onToast }) {
@@ -63,6 +71,13 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
   async function handleCreateUser(e) {
     e.preventDefault();
     if (!isSuper) return;
+    const cleanName = name.trim().replace(/\s+/g, ' ');
+    const cleanUsername = username.trim().toLowerCase();
+    const err = validatePersonName(cleanName, 'Full name') || validateUsername(cleanUsername);
+    if (err) return onToast(err, 'err');
+    if (password.length < 5) {
+      return onToast('Password must be at least 5 characters.', 'err');
+    }
     if (password !== confirmAddPassword) {
       return onToast('Password and Confirm Password do not match.', 'err');
     }
@@ -71,15 +86,15 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
       await apiRequest('/users', {
         method: 'POST',
         body: JSON.stringify({
-          name,
-          username,
+          name: cleanName,
+          username: cleanUsername,
           password,
           role,
           panel_scope: panelScope,
           permissions: defaultPermissionsForRole(role)
         })
       });
-      onToast(`Account ${username} created.`, 'ok');
+      onToast(`Account ${cleanUsername} created.`, 'ok');
       setShowAdd(false);
       setName('');
       setUsername('');
@@ -97,6 +112,15 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
     e.preventDefault();
     if (!editUser || !isSuper) return;
 
+    const cleanName = editUser.name.trim().replace(/\s+/g, ' ');
+    const cleanTitle = editUser.title.trim().replace(/\s+/g, ' ');
+    const cleanUsername = editUser.username.trim().toLowerCase();
+    const fieldErr =
+      validatePersonName(cleanName, 'Full name') ||
+      validateBusinessName(cleanTitle, 'Display title') ||
+      validateUsername(cleanUsername);
+    if (fieldErr) return onToast(fieldErr, 'err');
+
     const newPw = editUser.newPassword.trim();
     const confPw = editUser.confirmPassword.trim();
     if (changePwOpen && (newPw || confPw)) {
@@ -111,9 +135,9 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
     setBusy(true);
     try {
       const payload = {
-        name: editUser.name.trim(),
-        title: editUser.title.trim(),
-        username: editUser.username.trim().toLowerCase(),
+        name: cleanName,
+        title: cleanTitle,
+        username: cleanUsername,
         panel_scope: editUser.panel_scope,
         is_active: editUser.is_active
       };
@@ -307,11 +331,25 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                 <div className="grid-2">
                   <div className="field">
                     <label className="label">Full Name</label>
-                    <input className="input" required value={name} onChange={e => setName(e.target.value)} />
+                    <input
+                      className="input"
+                      required
+                      maxLength={80}
+                      placeholder="Letters only (e.g. Suresh Verma)"
+                      value={name}
+                      onChange={e => setName(sanitizePersonName(e.target.value))}
+                    />
                   </div>
                   <div className="field">
                     <label className="label">Username</label>
-                    <input className="input mono" required value={username} onChange={e => setUsername(e.target.value)} />
+                    <input
+                      className="input mono"
+                      required
+                      maxLength={30}
+                      placeholder="e.g. suresh.staff"
+                      value={username}
+                      onChange={e => setUsername(sanitizeUsername(e.target.value))}
+                    />
                   </div>
                 </div>
                 <div className="grid-2">
@@ -367,8 +405,9 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                     <input
                       className="input"
                       required
+                      maxLength={80}
                       value={editUser.name}
-                      onChange={e => setEditUser(prev => ({ ...prev, name: e.target.value }))}
+                      onChange={e => setEditUser(prev => ({ ...prev, name: sanitizePersonName(e.target.value) }))}
                     />
                   </div>
                   <div className="field">
@@ -376,8 +415,9 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                     <input
                       className="input"
                       required
+                      maxLength={60}
                       value={editUser.title}
-                      onChange={e => setEditUser(prev => ({ ...prev, title: e.target.value }))}
+                      onChange={e => setEditUser(prev => ({ ...prev, title: sanitizeBusinessName(e.target.value) }))}
                     />
                   </div>
                   <div className="field">
@@ -385,8 +425,9 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                     <input
                       className="input mono"
                       required
+                      maxLength={30}
                       value={editUser.username}
-                      onChange={e => setEditUser(prev => ({ ...prev, username: e.target.value }))}
+                      onChange={e => setEditUser(prev => ({ ...prev, username: sanitizeUsername(e.target.value) }))}
                     />
                   </div>
                 </div>

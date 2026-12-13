@@ -41,7 +41,7 @@ export default function LoginView({ onLogin }) {
         </div>
 
         <h1 className="login-title">Sign in</h1>
-        <p className="login-desc">PostgreSQL backed wholesale billing, centralized inventory &amp; audit control.</p>
+        <p className="login-desc">Wholesale billing, centralized inventory &amp; audit control.</p>
 
         {error && (
           <div className="notice notice--danger" style={{ marginBottom: 14, padding: '8px 12px' }}>

@@ -15,6 +15,7 @@ import {
   toStrips
 } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
+import { blockNonNumericKey } from '../utils/validation';
 import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function SalesBillPage({
@@ -604,6 +605,7 @@ export default function SalesBillPage({
                           min="0"
                           className={`input input--sm num num-in ${qtyBad ? 'input-err' : ''}`}
                           value={l.cartons}
+                          onKeyDown={e => blockNonNumericKey(e)}
                           onChange={e => updateLine(l.idx, { cartons: Math.max(0, Number(e.target.value) || 0), tabs: 0 })}
                         />
                       </td>
@@ -613,6 +615,7 @@ export default function SalesBillPage({
                           min="0"
                           className={`input input--sm num num-in ${qtyBad ? 'input-err' : ''}`}
                           value={l.strips}
+                          onKeyDown={e => blockNonNumericKey(e)}
                           onChange={e => updateLine(l.idx, { strips: Math.max(0, Number(e.target.value) || 0), tabs: 0 })}
                         />
                         <div className="cell-sub">{lineStr} Str</div>
@@ -624,6 +627,7 @@ export default function SalesBillPage({
                           step="0.5"
                           className="input input--sm num rate-in"
                           value={ratePerStrip}
+                          onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
                           onChange={e => updateLine(l.idx, { rate_per_base: round2((Number(e.target.value) || 0) / tps) })}
                         />
                         {l.belowCost && (
@@ -698,17 +702,17 @@ export default function SalesBillPage({
                     <div className="grid-2">
                       <div>
                         <label className="label">Cartons</label>
-                        <input type="number" min="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.cartons} onChange={e => updateLine(l.idx, { cartons: Math.max(0, Number(e.target.value) || 0), tabs: 0 })} />
+                        <input type="number" min="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.cartons} onKeyDown={e => blockNonNumericKey(e)} onChange={e => updateLine(l.idx, { cartons: Math.max(0, Number(e.target.value) || 0), tabs: 0 })} />
                       </div>
                       <div>
                         <label className="label">Strips ({lineStr} Str)</label>
-                        <input type="number" min="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.strips} onChange={e => updateLine(l.idx, { strips: Math.max(0, Number(e.target.value) || 0), tabs: 0 })} />
+                        <input type="number" min="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.strips} onKeyDown={e => blockNonNumericKey(e)} onChange={e => updateLine(l.idx, { strips: Math.max(0, Number(e.target.value) || 0), tabs: 0 })} />
                       </div>
                     </div>
 
                     <div>
                       <label className="label">Rate / Strip (₹)</label>
-                      <input type="number" min="0" step="0.5" className="input input--sm num" value={ratePerStrip} onChange={e => updateLine(l.idx, { rate_per_base: round2((Number(e.target.value) || 0) / tps) })} />
+                      <input type="number" min="0" step="0.5" className="input input--sm num" value={ratePerStrip} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => updateLine(l.idx, { rate_per_base: round2((Number(e.target.value) || 0) / tps) })} />
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 6, borderTop: '1px solid var(--line-subtle)' }}>
@@ -742,6 +746,7 @@ export default function SalesBillPage({
                   step="0.01"
                   className={`input input--sm num ${calcLines.receivedInvalid ? 'input-err' : ''}`}
                   value={receivedNow}
+                  onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
                   onChange={e => setReceivedNow(e.target.value)}
                 />
               </div>

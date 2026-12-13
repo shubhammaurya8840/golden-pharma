@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { fmtDate, fmtINR, round2, toBaseTablets, toStrips } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
+import { blockNonNumericKey } from '../utils/validation';
 import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function ReturnsAuditPage({
@@ -212,11 +213,11 @@ export default function ReturnsAuditPage({
                   <div className="grid-3">
                     <div>
                       <label className="label">Return Cartons (1C = {retMed.strips_per_box} Str)</label>
-                      <input type="number" min="0" className="input num" value={retCtn} onChange={e => setRetCtn(Number(e.target.value) || 0)} />
+                      <input type="number" min="0" className="input num" value={retCtn} onKeyDown={e => blockNonNumericKey(e)} onChange={e => setRetCtn(Number(e.target.value) || 0)} />
                     </div>
                     <div>
                       <label className="label">Return Strips</label>
-                      <input type="number" min="0" className="input num" value={retStr} onChange={e => setRetStr(Number(e.target.value) || 0)} />
+                      <input type="number" min="0" className="input num" value={retStr} onKeyDown={e => blockNonNumericKey(e)} onChange={e => setRetStr(Number(e.target.value) || 0)} />
                     </div>
                     <div className="glass-well" style={{ padding: '8px 12px' }}>
                       <div className="cell-sub">Pending Credit Value</div>

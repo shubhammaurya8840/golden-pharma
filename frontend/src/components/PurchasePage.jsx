@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { getTodayStr, addDays, daysUntil, fmtDate, fmtINR, round2 } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
+import { blockNonNumericKey } from '../utils/validation';
 import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function PurchasePage({
@@ -519,10 +520,10 @@ export default function PurchasePage({
                       </td>
                       <td><input type="text" className="input input--sm mono" style={{ minWidth: 100 }} value={r.batch_no} onChange={e => updateRow(r.idx, { batch_no: e.target.value })} /></td>
                       <td><input type="date" className="input input--sm" style={{ minWidth: 128 }} value={r.expiry_date} onChange={e => updateRow(r.idx, { expiry_date: e.target.value })} /></td>
-                      <td><input type="number" min="0" className="input input--sm num num-in" value={r.ordered_strips} onChange={e => updateRow(r.idx, { ordered_strips: Number(e.target.value) || 0 })} /></td>
-                      <td><input type="number" min="0" className="input input--sm num num-in" value={r.received_strips} onChange={e => updateRow(r.idx, { received_strips: Number(e.target.value) || 0 })} /></td>
-                      <td><input type="number" min="0" className="input input--sm num num-in text-accent" value={r.free_strips} onChange={e => updateRow(r.idx, { free_strips: Number(e.target.value) || 0 })} /></td>
-                      <td><input type="number" min="0" step="0.5" className="input input--sm num rate-in" value={r.rate_per_strip} onChange={e => updateRow(r.idx, { rate_per_strip: Number(e.target.value) || 0 })} /></td>
+                      <td><input type="number" min="0" className="input input--sm num num-in" value={r.ordered_strips} onKeyDown={e => blockNonNumericKey(e)} onChange={e => updateRow(r.idx, { ordered_strips: Number(e.target.value) || 0 })} /></td>
+                      <td><input type="number" min="0" className="input input--sm num num-in" value={r.received_strips} onKeyDown={e => blockNonNumericKey(e)} onChange={e => updateRow(r.idx, { received_strips: Number(e.target.value) || 0 })} /></td>
+                      <td><input type="number" min="0" className="input input--sm num num-in text-accent" value={r.free_strips} onKeyDown={e => blockNonNumericKey(e)} onChange={e => updateRow(r.idx, { free_strips: Number(e.target.value) || 0 })} /></td>
+                      <td><input type="number" min="0" step="0.5" className="input input--sm num rate-in" value={r.rate_per_strip} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => updateRow(r.idx, { rate_per_strip: Number(e.target.value) || 0 })} /></td>
                       <td className="num cell-title">
                         {fmtINR(r.amount)}
                         <div className="cell-sub">GST {r.gst}%</div>
@@ -578,20 +579,20 @@ export default function PurchasePage({
                     <div className="grid-qty-3">
                       <div>
                         <label className="label">Ord Str</label>
-                        <input type="number" min="0" className="input input--sm num" value={r.ordered_strips} onChange={e => updateRow(r.idx, { ordered_strips: Number(e.target.value) || 0 })} />
+                        <input type="number" min="0" className="input input--sm num" value={r.ordered_strips} onKeyDown={e => blockNonNumericKey(e)} onChange={e => updateRow(r.idx, { ordered_strips: Number(e.target.value) || 0 })} />
                       </div>
                       <div>
                         <label className="label">Rec Str</label>
-                        <input type="number" min="0" className="input input--sm num" value={r.received_strips} onChange={e => updateRow(r.idx, { received_strips: Number(e.target.value) || 0 })} />
+                        <input type="number" min="0" className="input input--sm num" value={r.received_strips} onKeyDown={e => blockNonNumericKey(e)} onChange={e => updateRow(r.idx, { received_strips: Number(e.target.value) || 0 })} />
                       </div>
                       <div>
                         <label className="label">Free Str</label>
-                        <input type="number" min="0" className="input input--sm num text-accent" value={r.free_strips} onChange={e => updateRow(r.idx, { free_strips: Number(e.target.value) || 0 })} />
+                        <input type="number" min="0" className="input input--sm num text-accent" value={r.free_strips} onKeyDown={e => blockNonNumericKey(e)} onChange={e => updateRow(r.idx, { free_strips: Number(e.target.value) || 0 })} />
                       </div>
                     </div>
                     <div>
                       <label className="label">Rate / Strip (₹) · GST {r.gst}%</label>
-                      <input type="number" min="0" step="0.5" className="input input--sm num" value={r.rate_per_strip} onChange={e => updateRow(r.idx, { rate_per_strip: Number(e.target.value) || 0 })} />
+                      <input type="number" min="0" step="0.5" className="input input--sm num" value={r.rate_per_strip} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => updateRow(r.idx, { rate_per_strip: Number(e.target.value) || 0 })} />
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 6, borderTop: '1px solid var(--line-subtle)' }}>
                       <span className="cell-sub text-warn">{r.shortQty > 0 ? `Short ${r.shortQty} Str → Pending PO` : 'Full supply'}</span>
@@ -611,7 +612,7 @@ export default function PurchasePage({
             <div style={{ display: 'flex', gap: 10 }}>
               <div style={{ width: 160 }}>
                 <label className="label">Paid Now (₹)</label>
-                <input type="number" min="0" step="0.01" className="input num" value={paidNow} onChange={e => setPaidNow(e.target.value)} />
+                <input type="number" min="0" step="0.01" className="input num" value={paidNow} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => setPaidNow(e.target.value)} />
               </div>
               <div style={{ width: 120 }}>
                 <label className="label">Mode</label>

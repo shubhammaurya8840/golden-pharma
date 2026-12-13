@@ -3,6 +3,17 @@ import { SHOPS } from './data/seedData';
 import { getTodayStr, addDays, fmtDate, fmtStamp, round2 } from './utils/pharmaMath';
 import { apiRequest, getAuthToken, setAuthToken } from './utils/api';
 import { hasPerm } from './utils/permissions';
+import {
+  blockNonNumericKey,
+  sanitizeBusinessName,
+  sanitizeDigits,
+  sanitizeGstin,
+  validateBusinessName,
+  validateGstin,
+  validateHsn,
+  validateMedicineName,
+  validateMobile
+} from './utils/validation';
 import LoginView from './components/LoginView';
 import OverviewPage from './components/OverviewPage';
 import SalesBillPage from './components/SalesBillPage';
@@ -211,7 +222,7 @@ export default function App() {
         try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
         setUser(null);
       } else if (!silent) {
-        toast(err.message || 'Failed to load data from PostgreSQL server.', 'err');
+        toast(err.message || 'Failed to load data. Please try again.', 'err');
       }
     } finally {
       if (!silent) setLoadingState(false);
@@ -542,17 +553,27 @@ export default function App() {
     e.preventDefault();
     if (!canEditInv) return;
     const f = e.target;
+    const name = f.medName.value.trim().replace(/\s+/g, ' ');
+    const brand = f.brand.value.trim().replace(/\s+/g, ' ');
+    const hsn = f.hsn.value.trim();
+    const valErr =
+      validateMedicineName(name) ||
+      validateBusinessName(brand, 'Brand / Manufacturer') ||
+      validateHsn(hsn);
+    if (valErr) {
+      return toast(valErr, 'err');
+    }
     const tps = Math.max(1, Number(f.tabsPerStrip.value) || 1);
     const minStripsVal = Math.max(0, Number(f.minStrips?.value) || 0);
     const payload = {
-      name: f.medName.value.trim(),
-      brand: f.brand.value.trim(),
+      name,
+      brand,
       category: f.category.value.trim() || 'General Medicine',
       base_unit: f.baseUnit.value,
       tabs_per_strip: tps,
       strips_per_box: Math.max(1, Number(f.stripsPerBox.value) || 1),
       rack_id: f.rackId.value.trim().toUpperCase(),
-      hsn: f.hsn.value.trim(),
+      hsn,
       gst_rate: Number(f.gstRate.value) || 12,
       barcode: f.barcode.value.trim(),
       mrp_per_strip: Number(f.mrp.value) || 0,
@@ -611,24 +632,8 @@ export default function App() {
     }
   }
 
-  async function savePartyModal(e) {
-    e.preventDefault();
-    if (!canManageParties) return;
-    const f = e.target;
-    const gstin = f.gstin.value.trim().toUpperCase();
-    const pickedCode = f.stateCode?.value || '09';
-    const masterSt = (db.states || []).find(s => s.code === pickedCode);
-    const payload = {
-      name: f.partyName.value.trim(),
-      type: partyModal.mode === 'edit' ? partyModal.data.type : f.partyType.value,
-      mobile: f.mobile.value.trim(),
-      stateCode: pickedCode,
-      state: masterSt ? masterSt.name : (f.state?.value?.trim() || 'Uttar Pradesh'),
-      gstin,
-      dlNo: f.dlNo.value.trim(),
-      dlExpiry: f.dlExpiry.value,
-      openingBalance: round2(Number(f.openingBalance.value) || 0)
-    };
+  async function savePartyModal(payload) {
+    if (!canManageParties || !partyModal) return;
     try {
       if (partyModal.mode === 'edit') {
         await apiRequest(`/parties/${partyModal.data.id}`, { method: 'PUT', body: JSON.stringify(payload) });
@@ -750,9 +755,10 @@ export default function App() {
               type="button"
               className="btn btn-glass btn--sm"
               onClick={() => refreshState({ silent: false })}
+              disabled={loadingState}
               title="Refresh active screen"
             >
-              Refresh
+              {loadingState ? 'Loading...' : 'Refresh'}
             </button>
             <button
               type="button"
@@ -778,7 +784,10 @@ export default function App() {
         <main className="content-scroll">
           {loadingState && !booted ? (
             <div className="container">
-              <div className="glass-panel panel-pad empty-cell">Connecting to PostgreSQL...</div>
+              <div className="glass-panel panel-pad empty-cell gp-loader">
+                <span className="gp-spinner" aria-hidden="true" />
+                <span>Loading...</span>
+              </div>
             </div>
           ) : (
             <>
@@ -1014,77 +1023,15 @@ export default function App() {
 
       {/* Add / Edit Party Modal */}
       {partyModal && (
-        <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setPartyModal(null); }}>
-          <div className="modal">
-            <div className="modal-head">
-              <h3 className="panel-title">{partyModal.mode === 'edit' ? 'Edit Party & Drug Licence' : `Add New ${partyModal.defaultType}`}</h3>
-              <button type="button" className="btn btn-glass btn--xs" onClick={() => setPartyModal(null)}>Close</button>
-            </div>
-            <form onSubmit={savePartyModal}>
-              <div className="modal-body stack-sm">
-                <div className="grid-2">
-                  <div className="field">
-                    <label className="label">Party Name</label>
-                    <input name="partyName" required className="input" defaultValue={partyModal.data?.name || ''} />
-                  </div>
-                  <div className="field">
-                    <label className="label">Type</label>
-                    <select
-                      name="partyType"
-                      className="select"
-                      disabled={partyModal.mode === 'edit'}
-                      defaultValue={partyModal.data?.type || partyModal.defaultType}
-                    >
-                      <option value="Customer">Customer</option>
-                      <option value="Supplier">Supplier</option>
-                    </select>
-                  </div>
-                </div>
-                <div className="grid-3">
-                  <div className="field">
-                    <label className="label">Mobile</label>
-                    <input name="mobile" required className="input mono" defaultValue={partyModal.data?.mobile || ''} />
-                  </div>
-                  <div className="field">
-                    <label className="label">State (Master)</label>
-                    <select name="stateCode" required className="select" defaultValue={partyModal.data?.stateCode || '09'}>
-                      {(db.states && db.states.length > 0
-                        ? db.states
-                        : [{ code: '09', name: 'Uttar Pradesh' }, { code: '07', name: 'Delhi' }, { code: '24', name: 'Gujarat' }, { code: '27', name: 'Maharashtra' }]
-                      ).map(st => (
-                        <option key={st.code} value={st.code}>
-                          {st.name} ({st.code})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label className="label">GSTIN</label>
-                    <input name="gstin" required minLength={15} maxLength={15} className="input mono" defaultValue={partyModal.data?.gstin || '09AAECA1122K1Z1'} />
-                  </div>
-                </div>
-                <div className="grid-3">
-                  <div className="field">
-                    <label className="label">Drug Licence No.</label>
-                    <input name="dlNo" required className="input mono" defaultValue={partyModal.data?.dlNo || 'UP-20-77123'} />
-                  </div>
-                  <div className="field">
-                    <label className="label">DL Expiry Date</label>
-                    <input name="dlExpiry" type="date" required className="input" defaultValue={partyModal.data?.dlExpiry || addDays(today, 365)} />
-                  </div>
-                  <div className="field">
-                    <label className="label">Opening Balance (₹)</label>
-                    <input name="openingBalance" type="number" step="0.01" className="input num" defaultValue={partyModal.data?.openingBalance ?? 0} />
-                  </div>
-                </div>
-              </div>
-              <div className="modal-foot">
-                <button type="button" className="btn btn-glass" onClick={() => setPartyModal(null)}>Cancel</button>
-                <button type="submit" className="btn btn-primary">Save Party</button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <PartyFormModal
+          key={`${partyModal.mode}-${partyModal.data?.id || partyModal.defaultType}`}
+          partyModal={partyModal}
+          states={db.states}
+          today={today}
+          onClose={() => setPartyModal(null)}
+          onSubmit={savePartyModal}
+          onToast={toast}
+        />
       )}
 
       {/* Record Payment Modal */}
@@ -1162,6 +1109,7 @@ export default function App() {
                         required
                         className="input num"
                         value={payModal.amount}
+                        onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
                         onChange={e => setPayModal(prev => ({ ...prev, amount: e.target.value }))}
                       />
                     </div>
@@ -1212,7 +1160,203 @@ export default function App() {
   );
 }
 
+function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast }) {
+  const [partyName, setPartyName] = useState(partyModal.data?.name || '');
+  const [partyType, setPartyType] = useState(partyModal.data?.type || partyModal.defaultType);
+  const [mobile, setMobile] = useState(partyModal.data?.mobile || '');
+  const [stateCode, setStateCode] = useState(partyModal.data?.stateCode || '09');
+  const [gstin, setGstin] = useState(partyModal.data?.gstin || '09AAECA1122K1Z1');
+  const [dlNo, setDlNo] = useState(partyModal.data?.dlNo || 'UP-20-77123');
+  const [dlExpiry, setDlExpiry] = useState(partyModal.data?.dlExpiry || addDays(today, 365));
+  const [openingBalance, setOpeningBalance] = useState(partyModal.data?.openingBalance ?? 0);
+  const [formErr, setFormErr] = useState('');
+
+  const stateList = states && states.length > 0
+    ? states
+    : [
+        { code: '09', name: 'Uttar Pradesh' },
+        { code: '07', name: 'Delhi' },
+        { code: '24', name: 'Gujarat' },
+        { code: '27', name: 'Maharashtra' }
+      ];
+
+  function handleSubmit(e) {
+    e.preventDefault();
+    const cleanName = partyName.trim().replace(/\s+/g, ' ');
+    const cleanMobile = mobile.trim();
+    const cleanGstin = gstin.trim().toUpperCase();
+    const cleanDl = dlNo.trim().replace(/\s+/g, ' ');
+
+    const err =
+      validateBusinessName(cleanName, 'Party name') ||
+      validateMobile(cleanMobile) ||
+      validateGstin(cleanGstin) ||
+      (cleanDl.length < 3 ? 'Drug Licence No. must be at least 3 characters.' : '');
+
+    if (err) {
+      setFormErr(err);
+      onToast(err, 'err');
+      return;
+    }
+
+    const openNum = Number(openingBalance === '' ? 0 : openingBalance);
+    if (!Number.isFinite(openNum)) {
+      const numErr = 'Opening balance must be a valid number.';
+      setFormErr(numErr);
+      onToast(numErr, 'err');
+      return;
+    }
+
+    setFormErr('');
+    const masterSt = stateList.find(s => s.code === stateCode);
+    onSubmit({
+      name: cleanName,
+      type: partyModal.mode === 'edit' ? partyModal.data.type : partyType,
+      mobile: cleanMobile,
+      stateCode,
+      state: masterSt ? masterSt.name : 'Uttar Pradesh',
+      gstin: cleanGstin,
+      dlNo: cleanDl,
+      dlExpiry,
+      openingBalance: round2(openNum)
+    });
+  }
+
+  return (
+    <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal">
+        <div className="modal-head">
+          <h3 className="panel-title">{partyModal.mode === 'edit' ? 'Edit Party & Drug Licence' : `Add New ${partyModal.defaultType}`}</h3>
+          <button type="button" className="btn btn-glass btn--xs" onClick={onClose}>Close</button>
+        </div>
+        <form onSubmit={handleSubmit}>
+          <div className="modal-body stack-sm">
+            {formErr && (
+              <div className="notice notice--danger" style={{ padding: '8px 12px', fontSize: 12 }}>
+                {formErr}
+              </div>
+            )}
+            <div className="grid-2">
+              <div className="field">
+                <label className="label">Party Name</label>
+                <input
+                  name="partyName"
+                  required
+                  maxLength={100}
+                  className="input"
+                  placeholder="Letters only (no numbers)"
+                  value={partyName}
+                  onChange={e => {
+                    setPartyName(sanitizeBusinessName(e.target.value));
+                    if (formErr) setFormErr('');
+                  }}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Type</label>
+                <select
+                  name="partyType"
+                  className="select"
+                  disabled={partyModal.mode === 'edit'}
+                  value={partyModal.mode === 'edit' ? partyModal.data.type : partyType}
+                  onChange={e => setPartyType(e.target.value)}
+                >
+                  <option value="Customer">Customer</option>
+                  <option value="Supplier">Supplier</option>
+                </select>
+              </div>
+            </div>
+            <div className="grid-3">
+              <div className="field">
+                <label className="label">Mobile (10 Digits)</label>
+                <input
+                  name="mobile"
+                  type="tel"
+                  inputMode="numeric"
+                  maxLength={10}
+                  required
+                  className="input mono"
+                  placeholder="10-digit number"
+                  value={mobile}
+                  onChange={e => {
+                    setMobile(sanitizeDigits(e.target.value, 10));
+                    if (formErr) setFormErr('');
+                  }}
+                />
+              </div>
+              <div className="field">
+                <label className="label">State (Master)</label>
+                <select name="stateCode" required className="select" value={stateCode} onChange={e => setStateCode(e.target.value)}>
+                  {stateList.map(st => (
+                    <option key={st.code} value={st.code}>
+                      {st.name} ({st.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label className="label">GSTIN</label>
+                <input
+                  name="gstin"
+                  required
+                  minLength={15}
+                  maxLength={15}
+                  className="input mono"
+                  value={gstin}
+                  onChange={e => {
+                    setGstin(sanitizeGstin(e.target.value));
+                    if (formErr) setFormErr('');
+                  }}
+                />
+              </div>
+            </div>
+            <div className="grid-3">
+              <div className="field">
+                <label className="label">Drug Licence No.</label>
+                <input
+                  name="dlNo"
+                  required
+                  maxLength={40}
+                  className="input mono"
+                  value={dlNo}
+                  onChange={e => {
+                    setDlNo(e.target.value);
+                    if (formErr) setFormErr('');
+                  }}
+                />
+              </div>
+              <div className="field">
+                <label className="label">DL Expiry Date</label>
+                <input name="dlExpiry" type="date" required className="input" value={dlExpiry} onChange={e => setDlExpiry(e.target.value)} />
+              </div>
+              <div className="field">
+                <label className="label">Opening Balance (₹)</label>
+                <input
+                  name="openingBalance"
+                  type="number"
+                  step="0.01"
+                  className="input num"
+                  value={openingBalance}
+                  onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true, allowNegative: true })}
+                  onChange={e => setOpeningBalance(e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+          <div className="modal-foot">
+            <button type="button" className="btn btn-glass" onClick={onClose}>Cancel</button>
+            <button type="submit" className="btn btn-primary">Save Party</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwitchToStock }) {
+  const [medName, setMedName] = useState(medModal.data?.name || '');
+  const [brand, setBrand] = useState(medModal.data?.brand || '');
+  const [hsn, setHsn] = useState(medModal.data?.hsn || '30049099');
   const [baseUnit, setBaseUnit] = useState(medModal.data?.base_unit || 'Tablet');
   const [tabsPerStrip, setTabsPerStrip] = useState(medModal.data?.tabs_per_strip || 10);
   const [stripsPerBox, setStripsPerBox] = useState(medModal.data?.strips_per_box || 10);
@@ -1237,11 +1381,19 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
             <div className="grid-3">
               <div className="field">
                 <label className="label">Medicine Name</label>
-                <input name="medName" required className="input" defaultValue={medModal.data?.name || ''} />
+                <input name="medName" required maxLength={120} className="input" value={medName} onChange={e => setMedName(e.target.value)} />
               </div>
               <div className="field">
                 <label className="label">Brand / Manufacturer</label>
-                <input name="brand" required className="input" defaultValue={medModal.data?.brand || ''} />
+                <input
+                  name="brand"
+                  required
+                  maxLength={100}
+                  className="input"
+                  placeholder="Letters only (e.g. Cipla)"
+                  value={brand}
+                  onChange={e => setBrand(sanitizeBusinessName(e.target.value))}
+                />
               </div>
               <div className="field">
                 <label className="label">Category</label>
@@ -1272,13 +1424,14 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
               </div>
               <div className="field">
                 <label className="label">{baseUnit}s / Strip</label>
-                <input
+                  <input
                   name="tabsPerStrip"
                   type="number"
                   min="1"
                   required
                   className="input num"
                   value={tabsPerStrip}
+                  onKeyDown={e => blockNonNumericKey(e)}
                   onChange={e => setTabsPerStrip(e.target.value)}
                 />
               </div>
@@ -1291,6 +1444,7 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
                   required
                   className="input num"
                   value={stripsPerBox}
+                  onKeyDown={e => blockNonNumericKey(e)}
                   onChange={e => setStripsPerBox(e.target.value)}
                 />
               </div>
@@ -1307,7 +1461,16 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
             <div className="grid-4">
               <div className="field">
                 <label className="label">HSN</label>
-                <input name="hsn" required className="input mono" defaultValue={medModal.data?.hsn || '30049099'} />
+                <input
+                  name="hsn"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={8}
+                  required
+                  className="input mono"
+                  value={hsn}
+                  onChange={e => setHsn(sanitizeDigits(e.target.value, 8))}
+                />
               </div>
               <div className="field">
                 <label className="label">GST %</label>
@@ -1320,17 +1483,28 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
               </div>
               <div className="field">
                 <label className="label">MRP / Strip (₹)</label>
-                <input name="mrp" type="number" step="0.5" required className="input num" defaultValue={medModal.data?.mrp_per_strip || 100} />
+                <input
+                  name="mrp"
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  required
+                  className="input num"
+                  defaultValue={medModal.data?.mrp_per_strip || 100}
+                  onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
+                />
               </div>
               <div className="field">
                 <label className="label">PTR / Strip (₹)</label>
                 <input
                   name="ptr"
                   type="number"
+                  min="0"
                   step="0.5"
                   required
                   className="input num"
                   value={ptr}
+                  onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
                   onChange={e => setPtr(e.target.value)}
                 />
               </div>
@@ -1349,6 +1523,7 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
                   required
                   className="input num"
                   value={minStrips}
+                  onKeyDown={e => blockNonNumericKey(e)}
                   onChange={e => setMinStrips(e.target.value)}
                 />
               </div>
@@ -1443,11 +1618,11 @@ function StockBatchModal({ stockModal, db, today, onClose, onSubmit }) {
             <div className="grid-2">
               <div className="field">
                 <label className="label">Cartons (1C = {spb} Str)</label>
-                <input name="cartons" type="number" min="0" required className="input num" value={cartons} onChange={e => setCartons(e.target.value)} />
+                <input name="cartons" type="number" min="0" required className="input num" value={cartons} onKeyDown={e => blockNonNumericKey(e)} onChange={e => setCartons(e.target.value)} />
               </div>
               <div className="field">
                 <label className="label">Strips</label>
-                <input name="strips" type="number" min="0" required className="input num" value={strips} onChange={e => setStrips(e.target.value)} />
+                <input name="strips" type="number" min="0" required className="input num" value={strips} onKeyDown={e => blockNonNumericKey(e)} onChange={e => setStrips(e.target.value)} />
               </div>
             </div>
             <div className="notice" style={{ padding: '8px 12px', fontSize: 12 }}>
@@ -1464,6 +1639,7 @@ function StockBatchModal({ stockModal, db, today, onClose, onSubmit }) {
                   required
                   className="input num"
                   value={purchaseRate}
+                  onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
                   onChange={e => setPurchaseRate(e.target.value)}
                 />
               </div>
@@ -1477,6 +1653,7 @@ function StockBatchModal({ stockModal, db, today, onClose, onSubmit }) {
                   required
                   className="input num"
                   value={saleRateStrip}
+                  onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
                   onChange={e => setSaleRateStrip(e.target.value)}
                 />
               </div>

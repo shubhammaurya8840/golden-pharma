@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { fmtDate, fmtStamp, getTodayStr, fmtINR, round2, toStrips } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
+import { blockNonNumericKey } from '../utils/validation';
 import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function ClosingsControlPage({
@@ -274,11 +275,11 @@ export default function ClosingsControlPage({
                 <div className="grid-2">
                   <div>
                     <label className="label">Actual Physical Cash (₹)</label>
-                    <input type="number" step="0.01" className="input num" value={actualCash} disabled={!canSubmitEod} onChange={e => setActualCash(e.target.value)} required />
+                    <input type="number" min="0" step="0.01" className="input num" value={actualCash} disabled={!canSubmitEod} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => setActualCash(e.target.value)} required />
                   </div>
                   <div>
                     <label className="label">Actual UPI Settled (₹)</label>
-                    <input type="number" step="0.01" className="input num" value={actualUpi} disabled={!canSubmitEod} onChange={e => setActualUpi(e.target.value)} required />
+                    <input type="number" min="0" step="0.01" className="input num" value={actualUpi} disabled={!canSubmitEod} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => setActualUpi(e.target.value)} required />
                   </div>
                 </div>
 

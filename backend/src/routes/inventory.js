@@ -17,6 +17,7 @@ import {
   getTodayStr,
   round2
 } from '../utils/pharmaMath.js';
+import { cleanText, validateBusinessName, validateHsn, validateMedicineName } from '../utils/validation.js';
 
 export const inventoryRouter = express.Router();
 
@@ -373,12 +374,22 @@ inventoryRouter.post(
   async (req, res, next) => {
     try {
       const p = req.body || {};
-      const name = String(p.name || '').trim();
-      const brand = String(p.brand || '').trim();
-      if (!name || !brand) return res.status(400).json({ error: 'Medicine name and brand are required.' });
+      const name = cleanText(p.name);
+      const brand = cleanText(p.brand);
+      const hsn = String(p.hsn || '30049099').trim();
+      const valErr =
+        validateMedicineName(name) ||
+        validateBusinessName(brand, 'Brand / Manufacturer') ||
+        validateHsn(hsn);
+      if (valErr) return res.status(400).json({ error: valErr });
+      const mrp = Number(p.mrp_per_strip ?? 0);
+      const ptr = Number(p.ptr_per_strip ?? 0);
+      if (!Number.isFinite(mrp) || mrp < 0 || !Number.isFinite(ptr) || ptr < 0) {
+        return res.status(400).json({ error: 'MRP and PTR must be valid non-negative numbers.' });
+      }
 
       const med = await withTx(async client => {
-        const cat = String(p.category || 'General Medicine').trim() || 'General Medicine';
+        const cat = cleanText(p.category || 'General Medicine') || 'General Medicine';
         await client.query(
           'INSERT INTO medicine_categories (id, name) VALUES ($1,$2) ON CONFLICT (name) DO NOTHING',
           [`CAT-${Date.now().toString().slice(-4)}`, cat]
@@ -397,11 +408,11 @@ inventoryRouter.post(
             Math.max(1, Number(p.tabs_per_strip) || 10),
             Math.max(1, Number(p.strips_per_box) || 10),
             String(p.rack_id || 'RACK-A01').trim().toUpperCase(),
-            String(p.hsn || '30049099').trim(),
+            hsn,
             Number(p.gst_rate) || 12,
             String(p.barcode || '').trim(),
-            round2(Number(p.mrp_per_strip) || 0),
-            round2(Number(p.ptr_per_strip) || 0),
+            round2(mrp),
+            round2(ptr),
             Math.max(0, Number(p.min_base_qty) || 0)
           ]
         );
@@ -523,7 +534,16 @@ inventoryRouter.put(
         const cur = curRes.rows[0];
         if (!cur) throw Object.assign(new Error('Medicine not found.'), { status: 404 });
 
-        const cat = String(p.category || cur.category || 'General Medicine').trim();
+        const nextName = p.name !== undefined ? cleanText(p.name) : cur.name;
+        const nextBrand = p.brand !== undefined ? cleanText(p.brand) : cur.brand;
+        const nextHsn = p.hsn !== undefined ? String(p.hsn).trim() : cur.hsn;
+        const valErr =
+          validateMedicineName(nextName) ||
+          validateBusinessName(nextBrand, 'Brand / Manufacturer') ||
+          validateHsn(nextHsn);
+        if (valErr) throw Object.assign(new Error(valErr), { status: 400 });
+
+        const cat = cleanText(p.category || cur.category || 'General Medicine') || 'General Medicine';
         await client.query(
           'INSERT INTO medicine_categories (id, name) VALUES ($1,$2) ON CONFLICT (name) DO NOTHING',
           [`CAT-${Date.now().toString().slice(-4)}`, cat]
@@ -537,14 +557,14 @@ inventoryRouter.put(
            WHERE id=$14
            RETURNING *`,
           [
-            String(p.name || cur.name).trim(),
-            String(p.brand || cur.brand).trim(),
+            nextName,
+            nextBrand,
             cat,
             p.base_unit || cur.base_unit,
             Math.max(1, Number(p.tabs_per_strip) || cur.tabs_per_strip),
             Math.max(1, Number(p.strips_per_box) || cur.strips_per_box),
             String(p.rack_id || cur.rack_id).trim().toUpperCase(),
-            String(p.hsn || cur.hsn).trim(),
+            nextHsn,
             Number(p.gst_rate ?? cur.gst_rate),
             String(p.barcode ?? cur.barcode).trim(),
             round2(Number(p.mrp_per_strip ?? cur.mrp_per_strip)),
