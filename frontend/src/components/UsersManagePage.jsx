@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { apiRequest } from '../utils/api';
 import { PERMISSION_CATALOG, defaultPermissionsForRole, resolvePermissions } from '../utils/permissions';
 import {
@@ -9,6 +9,7 @@ import {
   validatePersonName,
   validateUsername
 } from '../utils/validation';
+import PasswordInput from './PasswordInput';
 import PaginationBar, { usePagination } from './PaginationBar';
 
 export default function UsersManagePage({ db, user, onRefresh, onQueryChange, onToast }) {
@@ -28,6 +29,35 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
   const [editUser, setEditUser] = useState(null);
   const [showCurrentPwModal, setShowCurrentPwModal] = useState(false);
   const [changePwOpen, setChangePwOpen] = useState(false);
+
+  useEffect(() => {
+    if (!showAdd && !editUser) return undefined;
+    function onKeyDown(e) {
+      if (e.key !== 'Escape') return;
+      if (editUser) setEditUser(null);
+      else if (showAdd) setShowAdd(false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showAdd, editUser]);
+
+  function preserveCursorSanitize(e, sanitizeFn, updateFn) {
+    const raw = e.target.value;
+    const cleaned = sanitizeFn(raw);
+    if (cleaned === raw) {
+      updateFn(cleaned);
+      return;
+    }
+    const el = e.target;
+    const pos = el.selectionStart ?? cleaned.length;
+    const nextPos = sanitizeFn(raw.slice(0, pos)).length;
+    updateFn(cleaned);
+    requestAnimationFrame(() => {
+      try {
+        el.setSelectionRange(nextPos, nextPos);
+      } catch (_) {}
+    });
+  }
 
   function toggleRevealRow(e, userId) {
     e.stopPropagation();
@@ -251,13 +281,13 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                       </td>
                       <td data-label="Username" className="mono">{u.username}</td>
                       <td data-label="Password">
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                          <span className="mono" style={{ fontSize: 12 }}>
+                        <div className="pw-cell">
+                          <span className="mono pw-cell-val">
                             {revealed ? (u.visible_password || 'Reset to view') : '••••••••'}
                           </span>
                           <button
                             type="button"
-                            className="btn btn-glass btn--xs"
+                            className="btn btn-glass btn--xs pw-toggle-btn"
                             onClick={e => toggleRevealRow(e, u.id)}
                           >
                             {revealed ? 'Hide' : 'Show'}
@@ -334,7 +364,7 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                       maxLength={80}
                       placeholder="Letters only (e.g. Suresh Verma)"
                       value={name}
-                      onChange={e => setName(sanitizePersonName(e.target.value))}
+                      onChange={e => preserveCursorSanitize(e, sanitizePersonName, setName)}
                     />
                   </div>
                   <div className="field">
@@ -345,18 +375,28 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                       maxLength={30}
                       placeholder="e.g. suresh.staff"
                       value={username}
-                      onChange={e => setUsername(sanitizeUsername(e.target.value))}
+                      onChange={e => preserveCursorSanitize(e, sanitizeUsername, setUsername)}
                     />
                   </div>
                 </div>
                 <div className="grid-2">
                   <div className="field">
                     <label className="label">Password</label>
-                    <input type="password" className="input" required minLength={5} value={password} onChange={e => setPassword(e.target.value)} />
+                    <PasswordInput
+                      required
+                      minLength={5}
+                      value={password}
+                      onChange={e => setPassword(e.target.value)}
+                    />
                   </div>
                   <div className="field">
                     <label className="label">Confirm Password</label>
-                    <input type="password" className="input" required minLength={5} value={confirmAddPassword} onChange={e => setConfirmAddPassword(e.target.value)} />
+                    <PasswordInput
+                      required
+                      minLength={5}
+                      value={confirmAddPassword}
+                      onChange={e => setConfirmAddPassword(e.target.value)}
+                    />
                   </div>
                 </div>
                 <div className="field">
@@ -396,7 +436,7 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                       required
                       maxLength={80}
                       value={editUser.name}
-                      onChange={e => setEditUser(prev => ({ ...prev, name: sanitizePersonName(e.target.value) }))}
+                      onChange={e => preserveCursorSanitize(e, sanitizePersonName, val => setEditUser(prev => ({ ...prev, name: val })))}
                     />
                   </div>
                   <div className="field">
@@ -406,7 +446,7 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                       required
                       maxLength={60}
                       value={editUser.title}
-                      onChange={e => setEditUser(prev => ({ ...prev, title: sanitizeBusinessName(e.target.value) }))}
+                      onChange={e => preserveCursorSanitize(e, sanitizeBusinessName, val => setEditUser(prev => ({ ...prev, title: val })))}
                     />
                   </div>
                   <div className="field">
@@ -416,7 +456,7 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                       required
                       maxLength={30}
                       value={editUser.username}
-                      onChange={e => setEditUser(prev => ({ ...prev, username: sanitizeUsername(e.target.value) }))}
+                      onChange={e => preserveCursorSanitize(e, sanitizeUsername, val => setEditUser(prev => ({ ...prev, username: val })))}
                     />
                   </div>
                 </div>
@@ -454,9 +494,7 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                     <div className="grid-2" style={{ paddingTop: 6 }}>
                       <div className="field" style={{ marginBottom: 0 }}>
                         <label className="label">New Password (min 5 chars)</label>
-                        <input
-                          type="password"
-                          className="input"
+                        <PasswordInput
                           minLength={5}
                           placeholder="Enter new password"
                           value={editUser.newPassword}
@@ -465,9 +503,7 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                       </div>
                       <div className="field" style={{ marginBottom: 0 }}>
                         <label className="label">Confirm Password</label>
-                        <input
-                          type="password"
-                          className="input"
+                        <PasswordInput
                           minLength={5}
                           placeholder="Re-enter new password"
                           value={editUser.confirmPassword}

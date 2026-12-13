@@ -890,6 +890,57 @@ table.tbl {
   to { transform: rotate(360deg); }
 }
 
+.pw-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 168px;
+  max-width: 100%;
+}
+.pw-cell-val {
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left !important;
+}
+.pw-toggle-btn {
+  min-width: 50px;
+  flex-shrink: 0;
+  justify-content: center;
+}
+.pw-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.pw-input {
+  padding-right: 36px;
+}
+.pw-eye-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.pw-eye-btn:hover {
+  color: var(--accent);
+  background: rgba(15, 118, 110, 0.08);
+}
+
 /* Search Dropdown */
 .search-picker { position: relative; max-width: 520px; }
 .search-menu {
