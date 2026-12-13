@@ -36,6 +36,7 @@ function emptyDbState() {
     medicines: [],
     batches: [],
     parties: [],
+    returnCustomers: [],
     sales_invoices: [],
     purchases: [],
     pending_pos: [],
@@ -163,6 +164,7 @@ export default function App() {
         if (qOpts.page) qs.set('page', String(qOpts.page));
         qs.set('limit', String(qOpts.limit || 10));
         if (qOpts.search) qs.set('search', qOpts.search);
+        if (qOpts.partyId) qs.set('partyId', qOpts.partyId);
         path = `/sales?${qs.toString()}`;
       } else if (targetTab === 'purchase') {
         const qs = new URLSearchParams();
@@ -472,7 +474,16 @@ export default function App() {
   async function handleCreateSalesReturn(retPayload) {
     try {
       const res = await apiRequest('/returns', { method: 'POST', body: JSON.stringify(retPayload) });
-      toast(`Return ${res.retId} submitted to Quarantine (${res.qrnId}). Credit applies after Admin approval.`, 'ok');
+      if (res.directCompleted) {
+        toast(
+          res.status === 'REJECTED_SCRAP'
+            ? `Return ${res.retId} recorded as Damaged / Discarded.`
+            : `Return ${res.retId} completed — stock restocked & Customer Khata credited.`,
+          'ok'
+        );
+      } else {
+        toast(`Return ${res.retId} submitted for Admin approval.`, 'ok');
+      }
       await refreshState({ silent: true });
     } catch (err) {
       toast(err.message, 'err');
@@ -486,7 +497,7 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({ approve: approveRestock })
       });
-      toast(approveRestock ? 'Quarantine approved & notification sent.' : 'Quarantine scrapped & notification sent.', 'info');
+      toast(approveRestock ? 'Return approved — stock restocked & Customer Khata credited.' : 'Return rejected / marked scrap.', 'info');
       await refreshState({ silent: true });
     } catch (err) {
       toast(err.message, 'err');
@@ -499,7 +510,12 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({ doc_id: invId, reason })
       });
-      toast(`Reversal request ${res.id} submitted to Admin Approval Queue.`, 'info');
+      toast(
+        res.directCompleted
+          ? `Invoice ${invId} cancelled — stock restored & Customer Khata updated.`
+          : `Cancel request ${res.id} submitted for Admin approval.`,
+        res.directCompleted ? 'ok' : 'info'
+      );
       await refreshState({ silent: true });
     } catch (err) {
       toast(err.message, 'err');
@@ -884,6 +900,15 @@ export default function App() {
                   user={user}
                   onCreateSalesReturn={handleCreateSalesReturn}
                   onCreateCancelRequest={handleCreateCancelRequest}
+                  onInspectQuarantine={handleInspectQuarantine}
+                  onReviewCancelRequest={handleReviewCancelRequest}
+                  onOpenDoc={handleOpenDoc}
+                  onLookupReturnInvoices={(params = {}) => {
+                    const qs = new URLSearchParams();
+                    if (params.partyId) qs.set('partyId', params.partyId);
+                    if (params.search) qs.set('search', params.search);
+                    return apiRequest(`/returns/lookup?${qs.toString()}`);
+                  }}
                   onQueryChange={updateViewQuery}
                   onToast={toast}
                 />

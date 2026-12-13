@@ -40,6 +40,7 @@ export default function SalesBillPage({
   const shopInvoices = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id);
   const [subTab, setSubTab] = useState(canCreateSales ? 'new' : 'history'); // 'new' | 'history'
   const [histSearch, setHistSearch] = useState('');
+  const [histPartyId, setHistPartyId] = useState('');
   const [partyId, setPartyId] = useState(customers[0]?.id || '');
   const [search, setSearch] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -55,14 +56,17 @@ export default function SalesBillPage({
     () =>
       srvMode
         ? shopInvoices
-        : shopInvoices.filter(
-            inv =>
+        : shopInvoices.filter(inv => {
+            if (histPartyId && inv.party_id !== histPartyId) return false;
+            return (
               !histQ ||
               inv.id.toLowerCase().includes(histQ) ||
               inv.party_name.toLowerCase().includes(histQ) ||
+              inv.date.includes(histQ) ||
               inv.items.some(it => it.medicine_name.toLowerCase().includes(histQ) || it.batch_no.toLowerCase().includes(histQ))
-          ),
-    [srvMode, shopInvoices, histQ]
+            );
+          }),
+    [srvMode, shopInvoices, histQ, histPartyId]
   );
   const clientHistPg = usePagination(filteredHistory, 10);
   const histPg = srvMode
@@ -72,7 +76,7 @@ export default function SalesBillPage({
         totalItems: db.pagination.sales.totalItems,
         pageSize: db.pagination.sales.limit,
         pageItems: filteredHistory,
-        setPage: p => onQueryChange({ search: histSearch, page: p, limit: db.pagination.sales.limit })
+        setPage: p => onQueryChange({ search: histSearch, partyId: histPartyId, page: p, limit: db.pagination.sales.limit })
       }
     : clientHistPg;
 
@@ -84,8 +88,17 @@ export default function SalesBillPage({
     }
     if (histSearchTimerRef.current) clearTimeout(histSearchTimerRef.current);
     histSearchTimerRef.current = setTimeout(() => {
-      onQueryChange({ search: val, page: 1, limit: 10 });
+      onQueryChange({ search: val, partyId: histPartyId, page: 1, limit: 10 });
     }, 250);
+  }
+
+  function handleHistCustomerFilter(nextCustId) {
+    setHistPartyId(nextCustId);
+    if (!onQueryChange) {
+      clientHistPg.setPage(1);
+      return;
+    }
+    onQueryChange({ search: histSearch, partyId: nextCustId, page: 1, limit: 10 });
   }
 
   const selectedCustomer = customers.find(c => c.id === partyId) || customers[0];
@@ -320,14 +333,27 @@ export default function SalesBillPage({
         <div className="glass-panel">
           <div className="panel-head">
             <h2 className="panel-title">Sales Invoice History — Full Medicine Details</h2>
-            <input
-              type="text"
-              className="input input--sm"
-              style={{ maxWidth: 260 }}
-              placeholder="Search bill #, customer, medicine..."
-              value={histSearch}
-              onChange={e => handleHistSearch(e.target.value)}
-            />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flex: '1 1 260px', justifyContent: 'flex-end' }}>
+              <select
+                className="select select--sm"
+                style={{ width: 190, maxWidth: '100%' }}
+                value={histPartyId}
+                onChange={e => handleHistCustomerFilter(e.target.value)}
+              >
+                <option value="">All Customers</option>
+                {customers.map(c => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                className="input input--sm"
+                style={{ flex: '1 1 180px', maxWidth: 240 }}
+                placeholder="Search bill #, customer, medicine..."
+                value={histSearch}
+                onChange={e => handleHistSearch(e.target.value)}
+              />
+            </div>
           </div>
           <div className="table-wrap">
             <table className="tbl">

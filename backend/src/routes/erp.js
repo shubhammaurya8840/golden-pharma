@@ -29,6 +29,7 @@ import {
   loadSalesSlice,
   loadSessionMeta,
   loadUsersSlice,
+  lookupReturnableInvoices,
   parsePageParams
 } from './stateViews.js';
 import { getTodayStr, addDays, getBatchTotalBase, isDLExpired, round2, tabsPerCarton } from '../utils/pharmaMath.js';
@@ -144,6 +145,14 @@ erpRouter.get('/purchase', requireAuth, async (req, res, next) => {
 erpRouter.get('/returns', requireAuth, async (req, res, next) => {
   try {
     res.json(await loadReturnsSlice(req.user, req.query));
+  } catch (err) {
+    next(err);
+  }
+});
+
+erpRouter.get('/returns/lookup', requireAuth, async (req, res, next) => {
+  try {
+    res.json(await lookupReturnableInvoices(req.user, req.query));
   } catch (err) {
     next(err);
   }
@@ -755,7 +764,7 @@ erpRouter.post(
   }
 );
 
-// POST /api/v1/returns — Original-Rate Sales Return into Quarantine
+// POST /api/v1/returns — Direct Return & Restock/Scrap for Admin; Pending Approval Request for Operator
 erpRouter.post('/returns', requireAuth, requirePermission('edit_delete_sales'), async (req, res, next) => {
   try {
     const p = req.body || {};
@@ -763,6 +772,10 @@ erpRouter.post('/returns', requireAuth, requirePermission('edit_delete_sales'), 
     if (!p.sales_invoice_id || !p.batch_id || qtyBase <= 0 || !String(p.reason || '').trim()) {
       return res.status(400).json({ error: 'Valid invoice, batch, quantity, and reason are required.' });
     }
+    const isDirectApprover = req.user.role !== 'SUPERADMIN' && hasPerm(req.user, 'approve_requests');
+    const disposition = String(p.disposition || 'RESTOCK').toUpperCase(); // 'RESTOCK' | 'SCRAP'
+    const shouldRestockDirect = isDirectApprover && disposition !== 'SCRAP';
+    const shouldScrapDirect = isDirectApprover && disposition === 'SCRAP';
 
     const ret = await withTx(async client => {
       const invRes = await client.query('SELECT * FROM sales_invoices WHERE id = $1', [p.sales_invoice_id]);
@@ -801,39 +814,108 @@ erpRouter.post('/returns', requireAuth, requirePermission('edit_delete_sales'), 
       const qrnNum = await nextCounter(client, inv.shop_id, 'qrn', 1);
       const retId = `RTN-${retNum}`;
       const qrnId = `QRN-${qrnNum}`;
+      const reasonClean = String(p.reason).trim();
 
       await client.query(
         `INSERT INTO sales_returns (id, shop_id, sales_invoice_id, party_id, party_name, medicine_id, medicine_name, batch_id, batch_no, expiry_date, qty_base, original_rate_per_base, gst_rate, credit_amount, reason, date, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
-        [retId, inv.shop_id, inv.id, inv.party_id, inv.party_name, line.medicine_id, line.medicine_name, line.batch_id, line.batch_no, line.expiry_date, qtyBase, origRate, gstRate, creditAmount, String(p.reason).trim(), today, req.user.id]
+        [retId, inv.shop_id, inv.id, inv.party_id, inv.party_name, line.medicine_id, line.medicine_name, line.batch_id, line.batch_no, line.expiry_date, qtyBase, origRate, gstRate, creditAmount, reasonClean, today, req.user.id]
       );
+
+      const finalQStatus = shouldRestockDirect
+        ? 'APPROVED_RESTOCK'
+        : shouldScrapDirect
+          ? 'REJECTED_SCRAP'
+          : 'QUARANTINE';
+
       await client.query(
-        `INSERT INTO quarantine_items (id, shop_id, return_id, sales_invoice_id, party_name, medicine_id, medicine_name, batch_id, batch_no, expiry_date, qty_base, credit_amount, reason, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'QUARANTINE')`,
-        [qrnId, inv.shop_id, retId, inv.id, inv.party_name, line.medicine_id, line.medicine_name, line.batch_id, line.batch_no, line.expiry_date, qtyBase, creditAmount, String(p.reason).trim()]
+        `INSERT INTO quarantine_items (id, shop_id, return_id, sales_invoice_id, party_name, medicine_id, medicine_name, batch_id, batch_no, expiry_date, qty_base, credit_amount, reason, status, reviewed_by, reviewed_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+        [
+          qrnId,
+          inv.shop_id,
+          retId,
+          inv.id,
+          inv.party_name,
+          line.medicine_id,
+          line.medicine_name,
+          line.batch_id,
+          line.batch_no,
+          line.expiry_date,
+          qtyBase,
+          creditAmount,
+          reasonClean,
+          finalQStatus,
+          isDirectApprover ? req.user.id : null,
+          isDirectApprover ? nowStamp() : null
+        ]
       );
+
+      if (shouldRestockDirect) {
+        const bRes = await client.query(
+          `SELECT b.*, m.strips_per_box, m.tabs_per_strip
+           FROM batches b JOIN medicines m ON m.id = b.medicine_id
+           WHERE b.id = $1 FOR UPDATE OF b`,
+          [line.batch_id]
+        );
+        const b = bRes.rows[0];
+        if (b) {
+          const newOpen = Number(b.open_base_qty) + Number(qtyBase);
+          await client.query('UPDATE batches SET open_base_qty = $1, updated_at = NOW() WHERE id = $2', [newOpen, b.id]);
+          const bal = getBatchTotalBase({ sealed_cartons: b.sealed_cartons, open_base_qty: newOpen }, b);
+          await client.query(
+            `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,$10,$11)`,
+            [`SL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, inv.shop_id, inv.channel, line.batch_id, line.medicine_name, line.batch_no, qtyBase, bal, retId, req.user.id, today]
+          );
+        }
+        if (inv.party_id) {
+          await client.query(
+            `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,'',$9,$10)`,
+            [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, inv.shop_id, inv.channel, inv.party_id, today, retId, `Sales Return (${inv.id})`, creditAmount, reasonClean, req.user.id]
+          );
+          await recalcPartySql(client, inv.party_id);
+        }
+      }
 
       await writeAuditAndNotify(client, {
         user: req.user,
         shop_id: inv.shop_id,
         channel: inv.channel,
-        action_type: 'SALES_RETURN_QUARANTINE',
+        action_type: shouldRestockDirect
+          ? 'QUARANTINE_APPROVED'
+          : shouldScrapDirect
+            ? 'QUARANTINE_SCRAPPED'
+            : 'SALES_RETURN_QUARANTINE',
         entity_type: 'SalesReturn',
         entity_id: retId,
         severity: 'WARN',
         before_state: `Bill ${inv.id} (${inv.party_name})`,
-        after_state: `Submitted ${qtyBase} tabs of ${line.medicine_name} to Quarantine for Admin check (₹${creditAmount.toFixed(2)} pending credit)`,
-        after_json: { retId, qrnId, qtyBase, creditAmount },
-        notify: {
-          target_roles: ['ADMIN'],
-          title: 'Quarantine Inspection Pending',
-          message: `${req.user.name} submitted return ${retId} (${line.medicine_name}, ${qtyBase} tabs, ₹${creditAmount.toFixed(2)}) for Quarantine inspection. Credit holds until approved.`,
-          type: 'ALERT',
-          ref_doc: qrnId
-        }
+        after_state: shouldRestockDirect
+          ? `Direct Return: +${qtyBase} tabs of ${line.medicine_name} restocked & ₹${creditAmount.toFixed(2)} credited`
+          : shouldScrapDirect
+            ? `Direct Return (Damaged/Scrap): ${qtyBase} tabs of ${line.medicine_name} discarded`
+            : `Submitted ${qtyBase} tabs of ${line.medicine_name} for Admin return approval (₹${creditAmount.toFixed(2)} pending credit)`,
+        after_json: { retId, qrnId, qtyBase, creditAmount, status: finalQStatus },
+        notify: isDirectApprover
+          ? {
+              target_roles: ['ADMIN', 'OPERATOR'],
+              title: shouldRestockDirect ? 'Sales Return Completed' : 'Damaged Return Recorded',
+              message: `${req.user.name} processed return ${retId} (${line.medicine_name}, ${qtyBase} tabs) — ${shouldRestockDirect ? `restocked & ₹${creditAmount.toFixed(2)} credited to ${inv.party_name}` : 'marked damaged/scrap'}.`,
+              type: 'APPROVAL',
+              ref_doc: retId
+            }
+          : {
+              target_roles: ['ADMIN'],
+              title: 'Sales Return Pending Approval',
+              message: `${req.user.name} submitted return ${retId} (${line.medicine_name}, ${qtyBase} tabs, ₹${creditAmount.toFixed(2)}) for Admin confirmation.`,
+              type: 'ALERT',
+              ref_doc: qrnId
+            }
       });
 
-      return { retId, qrnId, creditAmount };
+      return { retId, qrnId, creditAmount, status: finalQStatus, directCompleted: isDirectApprover };
     });
 
     res.status(201).json({ ok: true, ...ret });
@@ -924,7 +1006,41 @@ erpRouter.post('/quarantine/:id/inspect', requireAuth, requirePermission('approv
   }
 });
 
-// POST /api/v1/cancel-requests — Strict Anti-Duplicate Cancel/Reversal Request
+// Shared helper to reverse a Sales Invoice cleanly (used by Admin direct cancel & approval flow)
+async function reverseInvoiceTx(client, { inv, crId, reason, reviewer }) {
+  const today = getTodayStr();
+  await client.query("UPDATE sales_invoices SET status = 'REVERSED' WHERE id = $1", [inv.id]);
+  const itemsRes = await client.query('SELECT * FROM sales_invoice_items WHERE invoice_id = $1', [inv.id]);
+  for (let i = 0; i < itemsRes.rows.length; i++) {
+    const it = itemsRes.rows[i];
+    const bRes = await client.query(
+      `SELECT b.*, m.strips_per_box, m.tabs_per_strip
+       FROM batches b JOIN medicines m ON m.id = b.medicine_id
+       WHERE b.id = $1 FOR UPDATE OF b`,
+      [it.batch_id]
+    );
+    const b = bRes.rows[0];
+    if (b) {
+      const newOpen = Number(b.open_base_qty) + Number(it.base_qty);
+      await client.query('UPDATE batches SET open_base_qty = $1, updated_at = NOW() WHERE id = $2', [newOpen, b.id]);
+      const bal = getBatchTotalBase({ sealed_cartons: b.sealed_cartons, open_base_qty: newOpen }, b);
+      await client.query(
+        `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,$10,$11)`,
+        [`SL-${Date.now()}-${i}-${crypto.randomBytes(2).toString('hex')}`, inv.shop_id, inv.channel, it.batch_id, it.medicine_name, it.batch_no, it.base_qty, bal, `${inv.id}/REV`, reviewer.id, today]
+      );
+    }
+  }
+  const creditRev = round2(Number(inv.total) - Number(inv.paid || 0));
+  await client.query(
+    `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,'',$9,$10)`,
+    [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, inv.shop_id, inv.channel, inv.party_id, today, `${inv.id}/REV`, `Invoice Cancelled (${crId})`, creditRev, reason, reviewer.id]
+  );
+  await recalcPartySql(client, inv.party_id);
+}
+
+// POST /api/v1/cancel-requests — Direct Cancel for Admin; Pending Request for Operator
 erpRouter.post('/cancel-requests', requireAuth, requirePermission('edit_delete_sales'), async (req, res, next) => {
   try {
     const docId = String(req.body?.doc_id || '').trim();
@@ -932,8 +1048,9 @@ erpRouter.post('/cancel-requests', requireAuth, requirePermission('edit_delete_s
     if (!docId || !reason) {
       return res.status(400).json({ error: 'Invoice ID and mandatory reason are required.' });
     }
+    const isDirectApprover = req.user.role !== 'SUPERADMIN' && hasPerm(req.user, 'approve_requests');
 
-    const crId = await withTx(async client => {
+    const result = await withTx(async client => {
       const invRes = await client.query('SELECT * FROM sales_invoices WHERE id = $1 FOR UPDATE', [docId]);
       const inv = invRes.rows[0];
       if (!inv) throw Object.assign(new Error('Sales invoice not found.'), { status: 404 });
@@ -955,36 +1072,62 @@ erpRouter.post('/cancel-requests', requireAuth, requirePermission('edit_delete_s
       const today = getTodayStr();
       const crNum = await nextCounter(client, inv.shop_id, 'cr', 2);
       const id = `CR-${crNum}`;
+      const status = isDirectApprover ? 'APPROVED' : 'PENDING';
+
       await client.query(
-        `INSERT INTO cancel_requests (id, shop_id, doc_type, doc_id, requested_by, requested_by_name, reason, status, created_at)
-         VALUES ($1,$2,'Sales Invoice',$3,$4,$5,$6,'PENDING',$7)`,
-        [id, inv.shop_id, docId, req.user.id, req.user.name, reason, today]
+        `INSERT INTO cancel_requests (id, shop_id, doc_type, doc_id, requested_by, requested_by_name, reason, status, reviewed_by, reviewed_by_name, reviewed_at, created_at)
+         VALUES ($1,$2,'Sales Invoice',$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        [
+          id,
+          inv.shop_id,
+          docId,
+          req.user.id,
+          req.user.name,
+          reason,
+          status,
+          isDirectApprover ? req.user.id : null,
+          isDirectApprover ? req.user.name : null,
+          isDirectApprover ? nowStamp() : null,
+          today
+        ]
       );
+
+      if (isDirectApprover) {
+        await reverseInvoiceTx(client, { inv, crId: id, reason, reviewer: req.user });
+      }
 
       await writeAuditAndNotify(client, {
         user: req.user,
         shop_id: inv.shop_id,
         channel: inv.channel,
-        action_type: 'CANCEL_REQUEST_SUBMITTED',
+        action_type: isDirectApprover ? 'REVERSAL_APPROVED' : 'CANCEL_REQUEST_SUBMITTED',
         entity_type: 'CancelRequest',
         entity_id: id,
         severity: 'WARN',
         before_state: docId,
-        after_state: `${id} (Pending Admin)`,
-        after_json: { id, doc_id: docId, reason },
-        notify: {
-          target_roles: ['ADMIN'],
-          title: 'New Invoice Cancel Request',
-          message: `${req.user.name} requested cancellation of ${docId} (${reason}).`,
-          type: 'ALERT',
-          ref_doc: id
-        }
+        after_state: isDirectApprover ? `${docId} Cancelled & Stock Restored (${id})` : `${id} (Pending Admin)`,
+        after_json: { id, doc_id: docId, reason, status },
+        notify: isDirectApprover
+          ? {
+              target_roles: ['ADMIN', 'OPERATOR'],
+              title: 'Invoice Cancelled',
+              message: `${req.user.name} cancelled invoice ${docId} (${reason}) — stock restored & balance updated.`,
+              type: 'APPROVAL',
+              ref_doc: docId
+            }
+          : {
+              target_roles: ['ADMIN'],
+              title: 'New Invoice Cancel Request',
+              message: `${req.user.name} requested cancellation of ${docId} (${reason}).`,
+              type: 'ALERT',
+              ref_doc: id
+            }
       });
 
-      return id;
+      return { id, status, directCompleted: isDirectApprover };
     });
 
-    res.status(201).json({ ok: true, id: crId });
+    res.status(201).json({ ok: true, ...result });
   } catch (err) {
     if (err.code === '23505') {
       return res.status(409).json({ error: 'A reversal request for this invoice already exists (duplicate blocked).' });
@@ -998,7 +1141,6 @@ erpRouter.post('/cancel-requests/:id/review', requireAuth, requirePermission('ap
   try {
     const approve = Boolean(req.body?.approve);
     await withTx(async client => {
-      const today = getTodayStr();
       const crRes = await client.query('SELECT * FROM cancel_requests WHERE id = $1 FOR UPDATE', [req.params.id]);
       const cr = crRes.rows[0];
       if (!cr) throw Object.assign(new Error('Reversal request not found.'), { status: 404 });
@@ -1010,35 +1152,7 @@ erpRouter.post('/cancel-requests/:id/review', requireAuth, requirePermission('ap
         const invRes = await client.query('SELECT * FROM sales_invoices WHERE id = $1 FOR UPDATE', [cr.doc_id]);
         const inv = invRes.rows[0];
         if (inv && inv.status === 'POSTED') {
-          await client.query("UPDATE sales_invoices SET status = 'REVERSED' WHERE id = $1", [inv.id]);
-          const itemsRes = await client.query('SELECT * FROM sales_invoice_items WHERE invoice_id = $1', [inv.id]);
-          for (let i = 0; i < itemsRes.rows.length; i++) {
-            const it = itemsRes.rows[i];
-            const bRes = await client.query(
-              `SELECT b.*, m.strips_per_box, m.tabs_per_strip
-               FROM batches b JOIN medicines m ON m.id = b.medicine_id
-               WHERE b.id = $1 FOR UPDATE OF b`,
-              [it.batch_id]
-            );
-            const b = bRes.rows[0];
-            if (b) {
-              const newOpen = Number(b.open_base_qty) + Number(it.base_qty);
-              await client.query('UPDATE batches SET open_base_qty = $1, updated_at = NOW() WHERE id = $2', [newOpen, b.id]);
-              const bal = getBatchTotalBase({ sealed_cartons: b.sealed_cartons, open_base_qty: newOpen }, b);
-              await client.query(
-                `INSERT INTO stock_ledger (id, shop_id, channel, batch_id, medicine_name, batch_no, qty_in_base, qty_out_base, balance_base, ref_doc, user_id, date)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,$10,$11)`,
-                [`SL-${Date.now()}-${i}-${crypto.randomBytes(2).toString('hex')}`, inv.shop_id, inv.channel, it.batch_id, it.medicine_name, it.batch_no, it.base_qty, bal, `${inv.id}/REV`, req.user.id, today]
-              );
-            }
-          }
-          const creditRev = round2(Number(inv.total) - Number(inv.paid || 0));
-          await client.query(
-            `INSERT INTO party_ledger (id, shop_id, panel_scope, party_id, date, ref_doc, type, debit, credit, mode, note, created_by)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,'',$9,$10)`,
-            [`PL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, inv.shop_id, inv.channel, inv.party_id, today, `${inv.id}/REV`, `Invoice Reversed (${cr.id})`, creditRev, cr.reason, req.user.id]
-          );
-          await recalcPartySql(client, inv.party_id);
+          await reverseInvoiceTx(client, { inv, crId: cr.id, reason: cr.reason, reviewer: req.user });
         }
       }
 

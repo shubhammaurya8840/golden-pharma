@@ -299,6 +299,7 @@ export async function loadOverviewSlice(user) {
 
 export async function loadSalesSlice(user, qParams) {
   const { page, limit, offset, search } = parsePageParams(qParams, 10);
+  const partyId = String(qParams?.partyId || '').trim();
   const isSuper = user.role === 'SUPERADMIN';
   const channel = user.panel_scope === 'RETAIL' ? 'RETAIL' : 'WHOLESALE';
   const searchLike = `%${search.toLowerCase()}%`;
@@ -317,11 +318,15 @@ export async function loadSalesSlice(user, qParams) {
     invParams.push(channel);
     invWhere.push(`channel = $${invParams.length}`);
   }
+  if (partyId) {
+    invParams.push(partyId);
+    invWhere.push(`party_id = $${invParams.length}`);
+  }
   if (search) {
     invParams.push(searchLike);
     const pIdx = invParams.length;
     invWhere.push(
-      `(LOWER(id) LIKE $${pIdx} OR LOWER(party_name) LIKE $${pIdx} OR EXISTS (SELECT 1 FROM sales_invoice_items si WHERE si.invoice_id = sales_invoices.id AND (LOWER(si.medicine_name) LIKE $${pIdx} OR LOWER(si.batch_no) LIKE $${pIdx})))`
+      `(LOWER(id) LIKE $${pIdx} OR LOWER(party_name) LIKE $${pIdx} OR date::text LIKE $${pIdx} OR EXISTS (SELECT 1 FROM sales_invoice_items si WHERE si.invoice_id = sales_invoices.id AND (LOWER(si.medicine_name) LIKE $${pIdx} OR LOWER(si.batch_no) LIKE $${pIdx})))`
     );
   }
   const invSqlWhere = invWhere.join(' AND ');
@@ -531,18 +536,79 @@ export async function loadInventorySlice(user, qParams) {
   };
 }
 
-export async function loadReturnsSlice(user, qParams) {
-  const { page, limit, offset } = parsePageParams(qParams, 10);
+export async function lookupReturnableInvoices(user, qParams) {
   const isSuper = user.role === 'SUPERADMIN';
   const channel = user.panel_scope === 'RETAIL' ? 'RETAIL' : 'WHOLESALE';
+  const partyId = String(qParams?.partyId || '').trim();
+  const search = String(qParams?.search || '').trim();
 
-  const [invRes, retCntRes, retRes, crCntRes, crRes, qrnRes, medRes] = await Promise.all([
+  const custWhere = ["p.shop_id = 'SHOP-1'", "i.shop_id = 'SHOP-1'", "i.status = 'POSTED'"];
+  const custParams = [];
+  if (!isSuper) {
+    custParams.push(channel);
+    custWhere.push(`i.channel = $${custParams.length}`);
+  }
+  if (search) {
+    custParams.push(`%${search.toLowerCase()}%`);
+    const sIdx = custParams.length;
+    custWhere.push(`(LOWER(p.name) LIKE $${sIdx} OR LOWER(p.mobile) LIKE $${sIdx} OR LOWER(i.id) LIKE $${sIdx} OR i.date::text LIKE $${sIdx})`);
+  }
+
+  const invWhere = ["shop_id = 'SHOP-1'", "status = 'POSTED'"];
+  const invParams = [];
+  if (!isSuper) {
+    invParams.push(channel);
+    invWhere.push(`channel = $${invParams.length}`);
+  }
+  if (partyId) {
+    invParams.push(partyId);
+    invWhere.push(`party_id = $${invParams.length}`);
+  }
+  if (search) {
+    invParams.push(`%${search.toLowerCase()}%`);
+    const sIdx = invParams.length;
+    invWhere.push(
+      `(LOWER(id) LIKE $${sIdx} OR LOWER(party_name) LIKE $${sIdx} OR date::text LIKE $${sIdx} OR EXISTS (SELECT 1 FROM parties px WHERE px.id = sales_invoices.party_id AND LOWER(px.mobile) LIKE $${sIdx}))`
+    );
+  }
+
+  const [custRes, invRes] = await Promise.all([
+    query(
+      `SELECT p.id, p.name, p.mobile,
+              COUNT(i.id)::int AS bill_count,
+              COALESCE(SUM(i.total), 0)::numeric AS total_billed,
+              MAX(i.date) AS last_bill_date
+       FROM parties p
+       JOIN sales_invoices i ON i.party_id = p.id
+       WHERE ${custWhere.join(' AND ')}
+       GROUP BY p.id, p.name, p.mobile
+       ORDER BY MAX(i.created_at) DESC, p.name ASC
+       LIMIT 150`,
+      custParams
+    ),
     query(
       `SELECT * FROM sales_invoices
-       WHERE shop_id = 'SHOP-1' AND status = 'POSTED' ${isSuper ? '' : 'AND channel = $1'}
-       ORDER BY created_at DESC LIMIT 40`,
-      isSuper ? [] : [channel]
-    ),
+       WHERE ${invWhere.join(' AND ')}
+       ORDER BY created_at DESC, id DESC
+       LIMIT ${partyId ? 60 : 40}`,
+      invParams
+    )
+  ]);
+
+  return {
+    returnCustomers: custRes.rows.map(r => ({
+      ...r,
+      total_billed: Number(r.total_billed || 0)
+    })),
+    sales_invoices: await attachInvoiceItems(invRes.rows)
+  };
+}
+
+export async function loadReturnsSlice(user, qParams) {
+  const { page, limit, offset } = parsePageParams(qParams, 10);
+
+  const [lookup, retCntRes, retRes, crCntRes, crRes, qrnRes, medRes] = await Promise.all([
+    lookupReturnableInvoices(user, qParams),
     query("SELECT COUNT(*)::int AS c FROM sales_returns WHERE shop_id = 'SHOP-1'"),
     query("SELECT * FROM sales_returns WHERE shop_id = 'SHOP-1' ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2", [limit, offset]),
     query("SELECT COUNT(*)::int AS c FROM cancel_requests WHERE shop_id = 'SHOP-1'"),
@@ -551,9 +617,9 @@ export async function loadReturnsSlice(user, qParams) {
     query('SELECT * FROM medicines WHERE is_active = TRUE')
   ]);
 
-  const salesInvoices = await attachInvoiceItems(invRes.rows);
   return {
-    sales_invoices: salesInvoices,
+    sales_invoices: lookup.sales_invoices,
+    returnCustomers: lookup.returnCustomers,
     sales_returns: retRes.rows.map(r => ({ ...r, original_rate_per_base: Number(r.original_rate_per_base), gst_rate: Number(r.gst_rate), credit_amount: Number(r.credit_amount) })),
     cancel_requests: crRes.rows,
     quarantine_items: qrnRes.rows.map(q => ({ ...q, credit_amount: Number(q.credit_amount) })),
