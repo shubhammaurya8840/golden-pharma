@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { fmtDate, fmtStamp, getTodayStr, fmtINR, round2, toStrips } from '../utils/pharmaMath';
 import { hasPerm } from '../utils/permissions';
 import { blockNonNumericKey } from '../utils/validation';
 import { apiRequest } from '../utils/api';
 import PaginationBar, { usePagination } from './PaginationBar';
 import CardDetailModal from './CardDetailModal';
+import { RedCloseButton } from './ActionIcons';
 
 export default function ClosingsControlPage({
   db,
@@ -26,26 +27,23 @@ export default function ClosingsControlPage({
 
   const [subTab, setSubTab] = useState(
     initialSubTab === 'approvals' && canSeeApprovalsTab ? 'approvals' : 'closing'
-  ); // 'closing' | 'approvals'
+  );
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (initialSubTab === 'approvals' && canSeeApprovalsTab) {
       setSubTab('approvals');
     } else if (!canSeeApprovalsTab && subTab === 'approvals') {
       setSubTab('closing');
     }
-  }, [initialSubTab, canSeeApprovalsTab]);
+  }, [initialSubTab, canSeeApprovalsTab, subTab]);
 
   const cs = db.closingSummary;
   const shopClosings = db.day_closings.filter(c => c.shop_id === activeShop.shop_id);
-  const [resubmitClosing, setResubmitClosing] = useState(null);
   const todayClosing = cs
     ? (cs.targetClosing && cs.targetClosing.business_date === today ? cs.targetClosing : null)
     : shopClosings.find(c => c.business_date === today);
-  const targetClosing = resubmitClosing || todayClosing;
 
-  // Once EOD for today is reconciled/approved, clear previously settled Cash/UPI AND Credit Sales Today
-  const isTodayReconciled = !resubmitClosing && todayClosing?.business_date === today && todayClosing?.status === 'RECONCILED';
+  const isTodayReconciled = todayClosing?.business_date === today && todayClosing?.status === 'RECONCILED';
   const cutoffTime = isTodayReconciled && todayClosing?.updated_at
     ? new Date(todayClosing.updated_at).getTime()
     : 0;
@@ -82,25 +80,40 @@ export default function ClosingsControlPage({
         ))
         .reduce((s, l) => s + l.credit - l.debit, 0);
 
-  const expectedCash = resubmitClosing
-    ? Number(resubmitClosing.expected_cash || 0)
-    : (cs ? cs.expectedCash : Math.max(0, round2(todayCashSys)));
-  const expectedUpi = resubmitClosing
-    ? Number(resubmitClosing.expected_upi || 0)
-    : (cs ? cs.expectedUpi : Math.max(0, round2(todayUpiSys)));
+  const expectedCash = cs ? cs.expectedCash : Math.max(0, round2(todayCashSys));
+  const expectedUpi = cs ? cs.expectedUpi : Math.max(0, round2(todayUpiSys));
 
   const [actualCash, setActualCash] = useState(expectedCash);
   const [actualUpi, setActualUpi] = useState(expectedUpi);
   const [expenseAmount, setExpenseAmount] = useState(0);
-  const [expenseNote, setExpenseNote] = useState('');
   const [note, setNote] = useState('');
+
+  // Modal Popups: Resubmit Closing + Admin Send Back + KPI Card Detail
+  const [resubmitModal, setResubmitModal] = useState(null); // { closing, actualCash, actualUpi, expenseAmount, note }
   const [rejectDraft, setRejectDraft] = useState(null); // { id, business_date, reason }
   const [cardModal, setCardModal] = useState(null); // { key, title, subtitle, loading, data }
-  const tallyFormRef = React.useRef(null);
+
+  useEffect(() => {
+    setActualCash(expectedCash);
+    setActualUpi(expectedUpi);
+    setExpenseAmount(0);
+    setNote('');
+  }, [expectedCash, expectedUpi, todayClosing?.id, todayClosing?.status]);
+
+  useEffect(() => {
+    if (!resubmitModal && !rejectDraft) return undefined;
+    function onKey(e) {
+      if (e.key !== 'Escape') return;
+      if (rejectDraft) setRejectDraft(null);
+      else if (resubmitModal) setResubmitModal(null);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [resubmitModal, rejectDraft]);
 
   async function openClosingCard(key, title, subtitle, localDc = null) {
     if (key === 'closing_status') {
-      setCardModal({ key, title, subtitle, loading: false, data: { closing: localDc || targetClosing } });
+      setCardModal({ key, title, subtitle, loading: false, data: { closing: localDc || todayClosing } });
       return;
     }
     setCardModal({ key, title, subtitle, loading: true, data: null });
@@ -114,75 +127,27 @@ export default function ClosingsControlPage({
         items = db.party_ledger.filter(l => l.date === today && l.mode === m && (!cutoffTime || (l.created_at && new Date(l.created_at).getTime() > cutoffTime)));
       } else if (key === 'credit_sales') {
         items = todaySales.filter(i => i.total - (i.paid || 0) > 0).map(i => ({ ...i, credit_due: round2(i.total - (i.paid || 0)) }));
-      } else if (key === 'overall_revenue') {
-        items = db.sales_invoices.filter(i => i.status === 'POSTED');
-      } else if (key === 'overall_collection') {
-        items = db.party_ledger.filter(l => ['Cash', 'UPI', 'Bank', 'Cheque'].includes(l.mode)).map(l => ({ ...l, amount: l.credit }));
-      } else if (key === 'stock_inward') {
-        items = db.purchases;
       }
       setCardModal(prev => (prev && prev.key === key ? { ...prev, loading: false, data: { items } } : prev));
     }
   }
 
-  React.useEffect(() => {
-    if (targetClosing?.status === 'REJECTED') {
-      setActualCash(targetClosing.actual_cash ?? expectedCash);
-      setActualUpi(targetClosing.actual_upi ?? expectedUpi);
-      setExpenseAmount(targetClosing.expense_amount ?? 0);
-      setExpenseNote(targetClosing.expense_note || '');
-    } else {
-      setActualCash(expectedCash);
-      setActualUpi(expectedUpi);
-      setExpenseAmount(0);
-    }
-  }, [expectedCash, expectedUpi, targetClosing?.id, targetClosing?.status]);
-
-  const canViewCost = isSuper || user.role === 'ADMIN' || hasPerm(user, 'view_purchase_cost');
-  const overallSummary = cs?.overall || (() => {
-    const posted = db.sales_invoices.filter(i => i.shop_id === activeShop.shop_id && i.status === 'POSTED');
-    const colLedger = db.party_ledger.filter(l => {
-      const p = db.parties?.find(x => x.id === l.party_id);
-      return p?.type === 'Customer' && ['Cash', 'UPI', 'Bank', 'Cheque'].includes(l.mode);
-    });
-    const purList = db.purchases.filter(p => p.shop_id === activeShop.shop_id);
-    return {
-      totalBills: posted.length,
-      totalRevenue: round2(posted.reduce((s, i) => s + Number(i.total || 0), 0)),
-      todayRevenue: todayBilledTotal,
-      totalCollected: round2(colLedger.reduce((s, l) => s + Number(l.credit || 0), 0)),
-      todayCollected: round2(colLedger.filter(l => l.date === today).reduce((s, l) => s + Number(l.credit || 0), 0)),
-      purBillsCount: purList.length,
-      todayPurBillsCount: purList.filter(p => p.date === today).length,
-      totalStockInward: canViewCost ? round2(purList.reduce((s, p) => s + Number(p.total || 0), 0)) : null,
-      todayStockInward: canViewCost ? round2(purList.filter(p => p.date === today).reduce((s, p) => s + Number(p.total || 0), 0)) : null
-    };
-  })();
-
   const hasNewCollectionsSinceApproval =
-    !resubmitClosing &&
-    targetClosing?.status === 'RECONCILED' &&
+    todayClosing?.status === 'RECONCILED' &&
     (expectedCash >= 0.01 || expectedUpi >= 0.01);
 
-  const isTodayPending = !resubmitClosing && targetClosing?.status === 'PENDING';
-  const isTodayMismatched = !resubmitClosing && targetClosing?.status === 'MISMATCHED';
-  const isTodayDone = !resubmitClosing && targetClosing?.status === 'RECONCILED' && !hasNewCollectionsSinceApproval;
-  const isReturnedForReentry = targetClosing?.status === 'REJECTED';
+  const isTodayPending = todayClosing?.status === 'PENDING';
+  const isTodayMismatched = todayClosing?.status === 'MISMATCHED';
+  const isTodayDone = todayClosing?.status === 'RECONCILED' && !hasNewCollectionsSinceApproval;
+  const isTodayReturned = todayClosing?.status === 'REJECTED';
 
   const cashVariance = round2((Number(actualCash) || 0) + (Number(expenseAmount) || 0) - expectedCash);
   const upiVariance = round2((Number(actualUpi) || 0) - expectedUpi);
   const hasLiveVariance = Math.abs(cashVariance) >= 0.01 || Math.abs(upiVariance) >= 0.01;
-  const returnedClosingsList = (cs?.priorActionClosings || shopClosings).filter(c => c.status === 'REJECTED');
-  const allReturnedClosings = Array.from(
-    new Map([...returnedClosingsList, ...shopClosings.filter(c => c.status === 'REJECTED')].map(c => [c.id, c])).values()
-  );
 
   const shopCancelReqs = db.cancel_requests.filter(c => c.shop_id === activeShop.shop_id);
   const shopQuarantine = db.quarantine_items.filter(q => q.shop_id === activeShop.shop_id);
-  const pendingQuarantine = cs
-    ? shopQuarantine.filter(q => q.status === 'QUARANTINE')
-    : shopQuarantine.filter(q => q.status === 'QUARANTINE');
-  const pendingQuarantineBadge = cs ? cs.pendingQuarantineCount : pendingQuarantine.length;
+  const pendingQuarantine = shopQuarantine.filter(q => q.status === 'QUARANTINE');
   const reviewClosings = cs
     ? (cs.reviewClosings || [])
     : db.day_closings.filter(c => c.shop_id === activeShop.shop_id && (c.status === 'PENDING' || c.status === 'MISMATCHED'));
@@ -221,29 +186,61 @@ export default function ClosingsControlPage({
   function handleClosingSubmit(e) {
     e.preventDefault();
     if (!canSubmitEod) return;
+    const cleanNote = note.trim();
     onSubmitDayClosing({
-      closingId: targetClosing?.id || null,
+      closingId: todayClosing?.id || null,
       shop_id: activeShop.shop_id,
-      business_date: resubmitClosing ? resubmitClosing.business_date : (targetClosing?.business_date || today),
+      business_date: today,
       expected_cash: expectedCash,
       expected_upi: expectedUpi,
       actual_cash: round2(Number(actualCash) || 0),
       actual_upi: round2(Number(actualUpi) || 0),
       expense_amount: round2(Number(expenseAmount) || 0),
-      expense_note: expenseNote.trim(),
-      note: note.trim()
+      expense_note: Number(expenseAmount) > 0 ? cleanNote : '',
+      note: cleanNote
     });
-    setResubmitClosing(null);
     setExpenseAmount(0);
-    setExpenseNote('');
     setNote('');
+  }
+
+  function openResubmitPopup(dc) {
+    if (!dc || !canSubmitEod) return;
+    setResubmitModal({
+      closing: dc,
+      actualCash: dc.actual_cash ?? dc.expected_cash ?? 0,
+      actualUpi: dc.actual_upi ?? dc.expected_upi ?? 0,
+      expenseAmount: dc.expense_amount ?? 0,
+      note: dc.expense_note || ''
+    });
+  }
+
+  function handleResubmitSubmit(e) {
+    e.preventDefault();
+    if (!resubmitModal || !canSubmitEod) return;
+    const dc = resubmitModal.closing;
+    const expAmt = round2(Number(resubmitModal.expenseAmount) || 0);
+    const cleanNote = String(resubmitModal.note || '').trim();
+    onSubmitDayClosing({
+      closingId: dc.id,
+      shop_id: activeShop.shop_id,
+      business_date: dc.business_date,
+      expected_cash: Number(dc.expected_cash || 0),
+      expected_upi: Number(dc.expected_upi || 0),
+      actual_cash: round2(Number(resubmitModal.actualCash) || 0),
+      actual_upi: round2(Number(resubmitModal.actualUpi) || 0),
+      expense_amount: expAmt,
+      expense_note: expAmt > 0 ? cleanNote : '',
+      note: cleanNote
+    });
+    setResubmitModal(null);
   }
 
   function openSendBackPrompt(dc) {
     setRejectDraft({ id: dc.id, business_date: dc.business_date, reason: '' });
   }
 
-  function confirmSendBack() {
+  function confirmSendBack(e) {
+    if (e) e.preventDefault();
     if (!rejectDraft) return;
     onResolveClosingMismatch(rejectDraft.id, 'REJECT', rejectDraft.reason.trim());
     setRejectDraft(null);
@@ -253,6 +250,14 @@ export default function ClosingsControlPage({
     if (status === 'RECONCILED') return 'badge--ok';
     if (status === 'MISMATCHED' || status === 'REJECTED') return 'badge--danger';
     return 'badge--warn';
+  }
+
+  function statusLabel(status) {
+    if (status === 'RECONCILED') return 'Approved';
+    if (status === 'PENDING') return 'Pending';
+    if (status === 'MISMATCHED') return 'Mismatch';
+    if (status === 'REJECTED') return 'Returned';
+    return 'Open';
   }
 
   return (
@@ -282,50 +287,25 @@ export default function ClosingsControlPage({
         )}
       </div>
 
-      {rejectDraft && (
-        <div className="glass-panel panel-pad">
-          <div className="toolbar" style={{ marginBottom: 8 }}>
-            <div>
-              <strong style={{ fontSize: 13.5 }}>Send Back / Unlock Closing ({fmtDate(rejectDraft.business_date)})</strong>
-              <div className="cell-sub">Operator will be able to edit physical Cash/UPI, expenses &amp; remarks and resubmit for approval.</div>
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <input
-              type="text"
-              className="input input--sm"
-              style={{ flex: '1 1 260px' }}
-              placeholder="Optional instruction for Operator (e.g. Recount Cash drawer / mention snacks bill)"
-              value={rejectDraft.reason}
-              onChange={e => setRejectDraft(prev => ({ ...prev, reason: e.target.value }))}
-            />
-            <button type="button" className="btn btn-danger-tint btn--sm" onClick={confirmSendBack}>
-              Confirm Send Back
-            </button>
-            <button type="button" className="btn btn-glass btn--sm" onClick={() => setRejectDraft(null)}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
       {subTab === 'closing' && (
         <div className="stack-md">
+          {/* 1. Today's Day-End Tally Card */}
           <div className="glass-panel panel-pad stack-md">
             <div className="toolbar" style={{ marginBottom: 0 }}>
-              <div>
-                <h2 className="panel-title">
-                  {resubmitClosing
-                    ? `Resubmitting Returned Closing (${fmtDate(resubmitClosing.business_date)})`
-                    : `Today's Day-End Cash & UPI Tally (${fmtDate(today)})`}
-                </h2>
-                <p className="cell-sub">
-                  Includes Cash/UPI collected on today&apos;s sales bills and customer Khata receipts.
-                </p>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <h2 className="panel-title">Day-End Tally</h2>
+                <span className="badge badge--neutral mono date-nowrap">{fmtDate(today)}</span>
               </div>
-              <span className="badge badge--neutral num">
-                {todaySalesCount} Bill{todaySalesCount === 1 ? '' : 's'} Today · Billed {fmtINR(todayBilledTotal)}
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {cs?.nextDayBillsCount > 0 && (
+                  <span className="badge badge--accent num">
+                    Next Day: {cs.nextDayBillsCount} · {fmtINR(cs.nextDayBillsTotal)}
+                  </span>
+                )}
+                <span className="badge badge--neutral num">
+                  {todaySalesCount} Bill{todaySalesCount === 1 ? '' : 's'} · {fmtINR(todayBilledTotal)}
+                </span>
+              </div>
             </div>
 
             <div className="grid-4">
@@ -334,159 +314,170 @@ export default function ClosingsControlPage({
                 tabIndex={0}
                 className="glass-well well-clickable"
                 style={{ padding: '10px 12px' }}
-                onClick={() => openClosingCard('cash', `System Cash Collections (${fmtDate(today)})`, 'Cash receipts & refunds counted for Day-End Tally')}
+                onClick={() => openClosingCard('cash', `System Cash (${fmtDate(today)})`, 'Cash payments recorded today')}
               >
                 <div className="cell-sub">System Cash</div>
-                <strong style={{ fontSize: 15 }}>{fmtINR(expectedCash)}</strong>
+                <strong style={{ fontSize: 15.5 }}>{fmtINR(expectedCash)}</strong>
               </div>
               <div
                 role="button"
                 tabIndex={0}
                 className="glass-well well-clickable"
                 style={{ padding: '10px 12px' }}
-                onClick={() => openClosingCard('upi', `System UPI Collections (${fmtDate(today)})`, 'UPI receipts & refunds counted for Day-End Tally')}
+                onClick={() => openClosingCard('upi', `System UPI (${fmtDate(today)})`, 'UPI payments recorded today')}
               >
                 <div className="cell-sub">System UPI</div>
-                <strong style={{ fontSize: 15 }}>{fmtINR(expectedUpi)}</strong>
+                <strong style={{ fontSize: 15.5 }}>{fmtINR(expectedUpi)}</strong>
               </div>
               <div
                 role="button"
                 tabIndex={0}
                 className="glass-well well-clickable"
                 style={{ padding: '10px 12px' }}
-                onClick={() => openClosingCard('credit_sales', `Credit Sales Today (${fmtDate(today)})`, 'Unpaid / Udhaar invoices pending in Customer Khata')}
+                onClick={() => openClosingCard('credit_sales', `Credit Sales (${fmtDate(today)})`, 'Pending customer credit bills')}
               >
-                <div className="cell-sub">Credit Sales Today</div>
-                <strong style={{ fontSize: 15 }}>{fmtINR(todayCreditSales)}</strong>
-                <div className="cell-sub" style={{ fontSize: 10.5 }}>Unpaid / Udhaar since last EOD</div>
+                <div className="cell-sub">Credit Sales</div>
+                <strong style={{ fontSize: 15.5 }}>{fmtINR(todayCreditSales)}</strong>
               </div>
               <div
                 role="button"
                 tabIndex={0}
                 className="glass-well well-clickable"
                 style={{ padding: '10px 12px' }}
-                onClick={() => openClosingCard('closing_status', `Day-End Closing Summary (${fmtDate(targetClosing?.business_date || today)})`, 'Expected vs Counted Cash/UPI & Petty Expense remarks', targetClosing)}
+                onClick={() => openClosingCard('closing_status', `Closing Summary (${fmtDate(todayClosing?.business_date || today)})`, 'Declared vs System Cash/UPI', todayClosing)}
               >
-                <div className="cell-sub">Closing Status</div>
-                <div style={{ marginTop: 2 }}>
-                  <span className={`badge ${badgeClassForStatus(targetClosing?.status || 'OPEN')}`}>
-                    {targetClosing?.status === 'RECONCILED'
-                      ? 'Approved'
-                      : targetClosing?.status === 'PENDING'
-                        ? 'Waiting Approval'
-                        : targetClosing?.status === 'MISMATCHED'
-                          ? 'Mismatch Lock'
-                          : targetClosing?.status === 'REJECTED'
-                            ? 'Returned / Unlocked'
-                            : 'Open'}
+                <div className="cell-sub">Status</div>
+                <div style={{ marginTop: 3 }}>
+                  <span className={`badge ${badgeClassForStatus(todayClosing?.status || 'OPEN')}`}>
+                    {statusLabel(todayClosing?.status || 'OPEN')}
                   </span>
                 </div>
               </div>
             </div>
 
-            {cs?.nextDayBillsCount > 0 && (
-              <div className="notice notice--info" style={{ padding: '8px 12px', fontSize: 12 }}>
-                <span>
-                  <strong>Next Day Carry-Forward ({fmtDate(cs.nextDayDate)}):</strong>{' '}
-                  {cs.nextDayBillsCount} post-EOD bill(s) totalling <strong>{fmtINR(cs.nextDayBillsTotal)}</strong> will count in tomorrow&apos;s EOD.
+            {isSuper ? null : isTodayDone ? (
+              <div className="glass-well" style={{ padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <span className="text-ok" style={{ fontWeight: 600, fontSize: 13 }}>
+                  Approved for {fmtDate(todayClosing.business_date)}
+                </span>
+                <span className="mono secondary" style={{ fontSize: 12.5 }}>
+                  Cash {fmtINR(todayClosing.actual_cash)} · UPI {fmtINR(todayClosing.actual_upi)}
+                  {Number(todayClosing.expense_amount || 0) > 0 && ` · Exp ${fmtINR(todayClosing.expense_amount)}`}
                 </span>
               </div>
-            )}
-
-            {isSuper ? null : isTodayDone ? (
-              <div className="notice notice--ok">
-                <div>
-                  <strong>Approved by Admin:</strong> Cash ({fmtINR(targetClosing.actual_cash)})
-                  {Number(targetClosing.expense_amount || 0) > 0 && ` + Expense (${fmtINR(targetClosing.expense_amount)})`} and UPI ({fmtINR(targetClosing.actual_upi)}) for{' '}
-                  <span className="mono date-nowrap">{fmtDate(targetClosing.business_date)}</span> are approved and cleared (Credit Sales Today reset to ₹0.00). New sales count in Next Business Day.
-                </div>
-              </div>
             ) : isTodayPending ? (
-              <div className="notice notice--warn">
-                <div>
-                  <strong>Waiting for Admin Approval:</strong> Tally for <span className="mono date-nowrap">{fmtDate(targetClosing.business_date)}</span> (Cash {fmtINR(targetClosing.actual_cash)}
-                  {Number(targetClosing.expense_amount || 0) > 0 && ` + Exp ${fmtINR(targetClosing.expense_amount)}`}, UPI {fmtINR(targetClosing.actual_upi)}) is submitted. New bills created now will count in Next Business Day.
-                </div>
+              <div className="glass-well" style={{ padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <span className="text-warn" style={{ fontWeight: 600, fontSize: 13 }}>
+                  Submitted — Waiting Admin Approval
+                </span>
+                <span className="mono secondary" style={{ fontSize: 12.5 }}>
+                  Cash {fmtINR(todayClosing.actual_cash)} · UPI {fmtINR(todayClosing.actual_upi)}
+                  {Number(todayClosing.expense_amount || 0) > 0 && ` · Exp ${fmtINR(todayClosing.expense_amount)}`}
+                </span>
               </div>
             ) : isTodayMismatched ? (
-              <div className="notice notice--danger">
+              <div className="glass-well" style={{ padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <span className="text-danger" style={{ fontWeight: 600, fontSize: 13 }}>
+                  Mismatch — Under Admin Review
+                </span>
+                {todayClosing.note && <span className="secondary" style={{ fontSize: 12.5 }}>{todayClosing.note}</span>}
+              </div>
+            ) : isTodayReturned ? (
+              <div className="glass-well" style={{ padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                 <div>
-                  <strong>Mismatch Awaiting Admin Review:</strong> Variance recorded on <span className="mono date-nowrap">{fmtDate(targetClosing.business_date)}</span>
-                  {targetClosing.note ? ` (${targetClosing.note})` : ''}. Admin can Approve or Send Back for re-entry.
+                  <span className="text-danger" style={{ fontWeight: 600, fontSize: 13 }}>
+                    Returned by Admin
+                  </span>
+                  {todayClosing.note && <div className="cell-sub" style={{ marginTop: 2 }}>{todayClosing.note}</div>}
                 </div>
+                {canSubmitEod && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn--sm"
+                    onClick={() => openResubmitPopup(todayClosing)}
+                  >
+                    Resubmit Closing
+                  </button>
+                )}
               </div>
             ) : (
-              <form ref={tallyFormRef} onSubmit={handleClosingSubmit} className="stack-md">
-                {isReturnedForReentry && (
-                  <div className="notice notice--warn" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div>
-                      <strong>Returned / Unlocked by Admin:</strong> {targetClosing.note || 'Please verify physical Cash & UPI and resubmit for approval.'}
-                    </div>
-                    {resubmitClosing && (
-                      <button type="button" className="btn btn-glass btn--xs" onClick={() => setResubmitClosing(null)}>
-                        Back to Today
-                      </button>
-                    )}
-                  </div>
-                )}
-                {hasNewCollectionsSinceApproval && (
-                  <div className="notice notice--info">
-                    <div>
-                      <strong>New Collections Recorded:</strong> Additional Cash/UPI transactions arrived after prior approval. Submit updated Day-End Tally for Admin review.
-                    </div>
-                  </div>
-                )}
+              <form onSubmit={handleClosingSubmit} className="stack-sm">
                 <div className="grid-3">
                   <div>
-                    <label className="label">Actual Physical Cash (₹)</label>
-                    <input type="number" min="0" step="0.01" className="input num" value={actualCash} disabled={!canSubmitEod} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => setActualCash(e.target.value)} required />
+                    <label className="label">Physical Cash (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      className="input num"
+                      value={actualCash}
+                      disabled={!canSubmitEod}
+                      onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
+                      onChange={e => setActualCash(e.target.value)}
+                      required
+                    />
                   </div>
                   <div>
-                    <label className="label">Actual UPI Settled (₹)</label>
-                    <input type="number" min="0" step="0.01" className="input num" value={actualUpi} disabled={!canSubmitEod} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => setActualUpi(e.target.value)} required />
+                    <label className="label">UPI Settled (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      className="input num"
+                      value={actualUpi}
+                      disabled={!canSubmitEod}
+                      onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
+                      onChange={e => setActualUpi(e.target.value)}
+                      required
+                    />
                   </div>
                   <div>
-                    <label className="label">Petty Expense / Kharch (₹, Optional)</label>
-                    <input type="number" min="0" step="0.01" className="input num" placeholder="0 (snacks / misc)" value={expenseAmount} disabled={!canSubmitEod} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => setExpenseAmount(e.target.value)} />
+                    <label className="label">Expense / Kharch (₹, Optional)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      className="input num"
+                      placeholder="0"
+                      value={expenseAmount}
+                      disabled={!canSubmitEod}
+                      onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
+                      onChange={e => setExpenseAmount(e.target.value)}
+                    />
                   </div>
                 </div>
 
                 {(Number(expenseAmount) > 0 || hasLiveVariance) && (
-                  <div className={`notice ${hasLiveVariance ? 'notice--danger' : 'notice--info'}`} style={{ padding: '8px 12px', fontSize: 12 }}>
-                    <span>
-                      {hasLiveVariance
-                        ? `Live Difference — Cash: ${cashVariance >= 0 ? '+' : ''}${fmtINR(cashVariance)} · UPI: ${upiVariance >= 0 ? '+' : ''}${fmtINR(upiVariance)}. Add a clear remark/short note below for Admin verification.`
-                        : `Counter Cash + Petty Expense (${fmtINR(Number(actualCash) + Number(expenseAmount))}) balances with System Cash. Add short note explaining the expense.`}
-                    </span>
+                  <div className={`cell-sub ${hasLiveVariance ? 'text-danger' : 'text-ok'}`} style={{ fontWeight: 600 }}>
+                    {hasLiveVariance
+                      ? `Difference: Cash ${cashVariance >= 0 ? '+' : ''}${fmtINR(cashVariance)} · UPI ${upiVariance >= 0 ? '+' : ''}${fmtINR(upiVariance)}`
+                      : `Balanced with Expense (${fmtINR(Number(actualCash) + Number(expenseAmount))})`}
                   </div>
                 )}
 
                 <div className="grid-2" style={{ alignItems: 'end' }}>
                   <div>
                     <label className="label">
-                      Expense / Mismatch Remark &amp; Short Notes{Number(expenseAmount) > 0 ? ' *' : ' (Optional)'}
+                      Note / Expense Remark{Number(expenseAmount) > 0 ? ' *' : ' (Optional)'}
                     </label>
                     <input
                       type="text"
                       className="input"
                       required={Number(expenseAmount) > 0}
-                      placeholder="e.g. Tea/snacks ₹120, loading/tempo, or cash recount remark..."
-                      value={expenseNote || note}
+                      placeholder="e.g. Snacks / Misc expense or cash recount note"
+                      value={note}
                       disabled={!canSubmitEod}
-                      onChange={e => {
-                        setExpenseNote(e.target.value);
-                        setNote(e.target.value);
-                      }}
+                      onChange={e => setNote(e.target.value)}
                     />
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                     <button
                       type="submit"
                       className="btn btn-primary"
                       disabled={!canSubmitEod}
-                      title={canSubmitEod ? 'Submit Day-End Tally' : 'View only — EOD submission disabled by Super Admin'}
+                      title={canSubmitEod ? 'Submit Day-End Tally' : 'View only — permission disabled'}
                     >
-                      {isReturnedForReentry ? 'Resubmit Closing for Approval' : 'Submit Day-End Tally'}
+                      Submit Day-End Tally
                     </button>
                   </div>
                 </div>
@@ -494,92 +485,20 @@ export default function ClosingsControlPage({
             )}
           </div>
 
-          {/* Overall Collection, Revenue & Stock Inward Summary */}
-          <div className="glass-panel panel-pad stack-sm">
-            <div className="toolbar" style={{ marginBottom: 0 }}>
-              <div>
-                <h3 className="panel-title">Overall Collection, Revenue &amp; Stock Inward Summary</h3>
-                <div className="cell-sub">Live cumulative &amp; today figures across billing, customer receipts, and stock arrivals.</div>
-              </div>
-              <span className="badge badge--accent date-nowrap">{overallSummary.totalBills} Posted Bills</span>
-            </div>
-            <div className="grid-3">
-              <div
-                role="button"
-                tabIndex={0}
-                className="glass-well well-clickable"
-                style={{ padding: '10px 12px' }}
-                onClick={() => openClosingCard('overall_revenue', 'Overall Sales Revenue — Posted Invoices', `Total ${overallSummary.totalBills} Posted Bills (${fmtINR(overallSummary.totalRevenue)})`)}
-              >
-                <div className="cell-sub">Overall Sales Revenue</div>
-                <strong style={{ fontSize: 15.5 }} className="text-accent">{fmtINR(overallSummary.totalRevenue)}</strong>
-                <div className="cell-sub">Today Billed: {fmtINR(overallSummary.todayRevenue)}</div>
-              </div>
-              <div
-                role="button"
-                tabIndex={0}
-                className="glass-well well-clickable"
-                style={{ padding: '10px 12px' }}
-                onClick={() => openClosingCard('overall_collection', 'Overall Collections Received (Cash / UPI / Bank / Cheque)', `Total Received ${fmtINR(overallSummary.totalCollected)}`)}
-              >
-                <div className="cell-sub">Overall Collection Received</div>
-                <strong style={{ fontSize: 15.5 }} className="text-ok">{fmtINR(overallSummary.totalCollected)}</strong>
-                <div className="cell-sub">Today Collected: {fmtINR(overallSummary.todayCollected)}</div>
-              </div>
-              <div
-                role="button"
-                tabIndex={0}
-                className="glass-well well-clickable"
-                style={{ padding: '10px 12px' }}
-                onClick={() => openClosingCard('stock_inward', 'Stock Purchased (Inward Vouchers)', `${overallSummary.purBillsCount} Supplier Purchase Voucher(s)`)}
-              >
-                <div className="cell-sub">Stock Purchased (Inward)</div>
-                <strong style={{ fontSize: 15.5 }}>
-                  {overallSummary.totalStockInward === null ? `${overallSummary.purBillsCount} Bills` : fmtINR(overallSummary.totalStockInward)}
-                </strong>
-                <div className="cell-sub">
-                  {overallSummary.totalStockInward === null
-                    ? `Today: ${overallSummary.todayPurBillsCount} Stock Bill(s)`
-                    : `Today (${overallSummary.todayPurBillsCount} Bills): ${fmtINR(overallSummary.todayStockInward)}`}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {allReturnedClosings.length > 0 && !isSuper && (
-            <div className="notice notice--warn" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <strong>Returned Closing Awaiting Resubmit ({allReturnedClosings.map(r => fmtDate(r.business_date)).join(', ')}):</strong>{' '}
-                {allReturnedClosings[0].note || 'Unlocked by Admin — review & resubmit for approval.'}
-              </div>
-              {canSubmitEod && (
-                <button
-                  type="button"
-                  className="btn btn-primary btn--sm"
-                  onClick={() => {
-                    setResubmitClosing(allReturnedClosings[0]);
-                    tallyFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                  }}
-                >
-                  Edit &amp; Resubmit Above
-                </button>
-              )}
-            </div>
-          )}
-
+          {/* 2. Day-End Closing History */}
           <div className="glass-panel">
             <div className="panel-head">
-              <h3 className="panel-title">Day-End Closing History ({activeShop.shortName})</h3>
+              <h3 className="panel-title">Closing History</h3>
             </div>
             <div className="table-wrap">
               <table className="tbl">
                 <thead>
                   <tr>
                     <th>Date</th>
-                    <th className="num">Expected (Cash + UPI)</th>
-                    <th className="num">Actual + Expense</th>
+                    <th className="num">System</th>
+                    <th className="num">Declared</th>
                     <th>Status</th>
-                    <th>Expense &amp; Note</th>
+                    <th>Remark</th>
                     {(canSeeApprovalsTab || canSubmitEod) && <th className="num">Action</th>}
                   </tr>
                 </thead>
@@ -591,11 +510,11 @@ export default function ClosingsControlPage({
                       <tr
                         key={dc.id}
                         style={{ cursor: 'pointer' }}
-                        onClick={() => openClosingCard('closing_status', `Day-End Closing Summary (${fmtDate(dc.business_date)})`, `Record ${dc.id} · ${dc.status}`, dc)}
+                        onClick={() => openClosingCard('closing_status', `Closing Summary (${fmtDate(dc.business_date)})`, dc.id, dc)}
                       >
                         <td data-label="Date" className="mono cell-title date-nowrap">{fmtDate(dc.business_date)}</td>
-                        <td data-label="Expected" className="num">{fmtINR(dc.expected_cash + dc.expected_upi)}</td>
-                        <td data-label="Actual + Exp" className="num">
+                        <td data-label="System" className="num">{fmtINR(dc.expected_cash + dc.expected_upi)}</td>
+                        <td data-label="Declared" className="num">
                           {dc.actual_cash === null ? '—' : fmtINR(dc.actual_cash + dc.actual_upi)}
                           {Number(dc.expense_amount || 0) > 0 && (
                             <div className="cell-sub text-warn">+ Exp {fmtINR(dc.expense_amount)}</div>
@@ -603,13 +522,13 @@ export default function ClosingsControlPage({
                         </td>
                         <td data-label="Status">
                           <span className={`badge ${badgeClassForStatus(dc.status)}`}>
-                            {dc.status === 'PENDING' ? 'PENDING APPROVAL' : dc.status === 'REJECTED' ? 'RETURNED / UNLOCKED' : dc.status}
+                            {statusLabel(dc.status)}
                           </span>
                         </td>
-                        <td data-label="Note" className="secondary">
+                        <td data-label="Remark" className="secondary">
                           {Number(dc.expense_amount || 0) > 0 && (
                             <div className="cell-sub text-warn" style={{ fontWeight: 600 }}>
-                              Expense ₹{Number(dc.expense_amount).toFixed(2)}{dc.expense_note ? ` — ${dc.expense_note}` : ''}
+                              Exp {fmtINR(dc.expense_amount)}{dc.expense_note ? ` — ${dc.expense_note}` : ''}
                             </div>
                           )}
                           {dc.note || '—'}
@@ -622,7 +541,7 @@ export default function ClosingsControlPage({
                                   type="button"
                                   className="btn btn-tint btn--xs"
                                   disabled={!canApprove}
-                                  title={canApprove ? 'Approve closing' : 'View only — approval disabled by Super Admin'}
+                                  title={canApprove ? 'Approve closing' : 'View only — permission disabled'}
                                   onClick={() => onResolveClosingMismatch(dc.id, 'APPROVE')}
                                 >
                                   Approve
@@ -631,7 +550,7 @@ export default function ClosingsControlPage({
                                   type="button"
                                   className="btn btn-danger-tint btn--xs"
                                   disabled={!canApprove}
-                                  title={canApprove ? 'Send back / unlock for re-entry' : 'View only — approval disabled by Super Admin'}
+                                  title={canApprove ? 'Send back for re-entry' : 'View only — permission disabled'}
                                   onClick={() => openSendBackPrompt(dc)}
                                 >
                                   Send Back
@@ -641,12 +560,9 @@ export default function ClosingsControlPage({
                               <button
                                 type="button"
                                 className="btn btn-primary btn--xs"
-                                onClick={() => {
-                                  setResubmitClosing(dc);
-                                  tallyFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                }}
+                                onClick={() => openResubmitPopup(dc)}
                               >
-                                Resubmit Now
+                                Resubmit
                               </button>
                             ) : (
                               <span className="muted">—</span>
@@ -677,26 +593,26 @@ export default function ClosingsControlPage({
           {reviewClosings.length > 0 && (
             <div className="glass-panel">
               <div className="panel-head">
-                <h2 className="panel-title">Day-End Closing Approvals ({reviewClosings.length})</h2>
-                <span className="badge badge--warn">Admin Review</span>
+                <h2 className="panel-title">Closing Approvals ({reviewClosings.length})</h2>
+                <span className="badge badge--warn">Pending Review</span>
               </div>
               <div className="table-wrap">
                 <table className="tbl">
                   <thead>
                     <tr>
                       <th>Date</th>
-                      <th className="num">Expected Cash / UPI</th>
-                      <th className="num">Actual Declared</th>
+                      <th className="num">System Cash / UPI</th>
+                      <th className="num">Declared</th>
                       <th>Status</th>
-                      <th>Note</th>
+                      <th>Remark</th>
                       <th className="num">Action</th>
                     </tr>
                   </thead>
                   <tbody>
                     {reviewClosings.map(c => (
                       <tr key={c.id}>
-                        <td data-label="Date" className="mono cell-title date-nowrap">{fmtDate(c.business_date)}<div className="cell-sub">{c.id}</div></td>
-                        <td data-label="Expected" className="num mono">
+                        <td data-label="Date" className="mono cell-title date-nowrap">{fmtDate(c.business_date)}</td>
+                        <td data-label="System" className="num mono">
                           {fmtMoney(c.expected_cash)} / {fmtMoney(c.expected_upi)}
                         </td>
                         <td data-label="Declared" className={`num mono ${c.status === 'MISMATCHED' ? 'text-danger' : 'text-ok'}`}>
@@ -707,13 +623,13 @@ export default function ClosingsControlPage({
                         </td>
                         <td data-label="Status">
                           <span className={`badge ${badgeClassForStatus(c.status)}`}>
-                            {c.status === 'PENDING' ? 'PENDING APPROVAL' : c.status}
+                            {statusLabel(c.status)}
                           </span>
                         </td>
-                        <td data-label="Note" className="secondary">
+                        <td data-label="Remark" className="secondary">
                           {Number(c.expense_amount || 0) > 0 && (
                             <div className="cell-sub text-warn" style={{ fontWeight: 600 }}>
-                              Expense {fmtMoney(c.expense_amount)}{c.expense_note ? ` — ${c.expense_note}` : ''}
+                              Exp {fmtMoney(c.expense_amount)}{c.expense_note ? ` — ${c.expense_note}` : ''}
                             </div>
                           )}
                           {c.note || '—'}
@@ -724,7 +640,7 @@ export default function ClosingsControlPage({
                               type="button"
                               className="btn btn-tint btn--xs"
                               disabled={!canApprove}
-                              title={canApprove ? 'Approve closing' : 'View only — approval disabled by Super Admin'}
+                              title={canApprove ? 'Approve closing' : 'View only — permission disabled'}
                               onClick={() => onResolveClosingMismatch(c.id, 'APPROVE')}
                             >
                               Approve
@@ -733,7 +649,7 @@ export default function ClosingsControlPage({
                               type="button"
                               className="btn btn-danger-tint btn--xs"
                               disabled={!canApprove}
-                              title={canApprove ? 'Send back for re-entry' : 'View only — approval disabled by Super Admin'}
+                              title={canApprove ? 'Send back for re-entry' : 'View only — permission disabled'}
                               onClick={() => openSendBackPrompt(c)}
                             >
                               Send Back
@@ -750,7 +666,7 @@ export default function ClosingsControlPage({
 
           <div className="glass-panel">
             <div className="panel-head">
-              <h2 className="panel-title">Cancel / Reversal Requests ({pendingCancelsCount} Pending)</h2>
+              <h2 className="panel-title">Invoice Reversal Requests ({pendingCancelsCount} Pending)</h2>
             </div>
             <div className="table-wrap">
               <table className="tbl">
@@ -791,7 +707,7 @@ export default function ClosingsControlPage({
                                 type="button"
                                 className="btn btn-tint btn--xs"
                                 disabled={!canApprove}
-                                title={canApprove ? 'Approve cancellation' : 'View only — approval disabled by Super Admin'}
+                                title={canApprove ? 'Approve cancellation' : 'View only — permission disabled'}
                                 onClick={() => onReviewCancelRequest(req.id, true)}
                               >
                                 Approve
@@ -800,7 +716,7 @@ export default function ClosingsControlPage({
                                 type="button"
                                 className="btn btn-danger-tint btn--xs"
                                 disabled={!canApprove}
-                                title={canApprove ? 'Reject cancellation' : 'View only — approval disabled by Super Admin'}
+                                title={canApprove ? 'Reject cancellation' : 'View only — permission disabled'}
                                 onClick={() => onReviewCancelRequest(req.id, false)}
                               >
                                 Reject
@@ -829,7 +745,7 @@ export default function ClosingsControlPage({
 
           <div className="glass-panel">
             <div className="panel-head">
-              <h2 className="panel-title">Quarantine Return Inspections ({pendingQuarantine.length} Pending)</h2>
+              <h2 className="panel-title">Quarantine Returns ({pendingQuarantine.length} Pending)</h2>
             </div>
             <div className="table-wrap">
               <table className="tbl">
@@ -838,8 +754,8 @@ export default function ClosingsControlPage({
                     <th>Return / Invoice</th>
                     <th>Customer</th>
                     <th>Medicine &amp; Batch</th>
-                    <th className="num">Qty (Strips)</th>
-                    <th className="num">Credit Hold</th>
+                    <th className="num">Qty</th>
+                    <th className="num">Credit</th>
                     <th>Status</th>
                     <th className="num">Action</th>
                   </tr>
@@ -852,54 +768,54 @@ export default function ClosingsControlPage({
                       const med = db.medicines.find(m => m.id === q.medicine_id);
                       const qtyStr = med ? toStrips(q.qty_base, med) : round2(q.qty_base / 10);
                       return (
-                      <tr key={q.id}>
-                        <td data-label="Return / Inv" className="mono cell-title">
-                          {q.return_id}
-                          <div className="cell-sub">
-                            <button type="button" className="btn-link mono" onClick={() => openRelatedDoc('Sales Invoice', q.sales_invoice_id)}>
-                              {q.sales_invoice_id}
-                            </button>
-                          </div>
-                        </td>
-                        <td data-label="Customer">{q.party_name}</td>
-                        <td data-label="Medicine">
-                          <div className="cell-title">{q.medicine_name}</div>
-                          <div className="cell-sub mono">{q.batch_no} · {q.reason}</div>
-                        </td>
-                        <td data-label="Qty" className="num cell-title">{qtyStr} Str</td>
-                        <td data-label="Credit" className="num">{fmtMoney(q.credit_amount)}</td>
-                        <td data-label="Status">
-                          <span className={`badge ${q.status === 'QUARANTINE' ? 'badge--warn' : q.status === 'APPROVED_RESTOCK' ? 'badge--ok' : 'badge--danger'}`}>
-                            {q.status === 'QUARANTINE' ? 'Pending Approval' : q.status === 'APPROVED_RESTOCK' ? 'Approved & Credited' : 'Scrapped'}
-                          </span>
-                        </td>
-                        <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
-                          {q.status === 'QUARANTINE' ? (
-                            <div style={{ display: 'inline-flex', gap: 6 }}>
-                              <button
-                                type="button"
-                                className="btn btn-tint btn--xs"
-                                disabled={!canApprove}
-                                title={canApprove ? 'Approve restock and credit' : 'View only — approval disabled by Super Admin'}
-                                onClick={() => onInspectQuarantine && onInspectQuarantine(q.id, true)}
-                              >
-                                Approve &amp; Credit
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-danger-tint btn--xs"
-                                disabled={!canApprove}
-                                title={canApprove ? 'Reject and scrap' : 'View only — approval disabled by Super Admin'}
-                                onClick={() => onInspectQuarantine && onInspectQuarantine(q.id, false)}
-                              >
-                                Scrap
+                        <tr key={q.id}>
+                          <td data-label="Return / Inv" className="mono cell-title">
+                            {q.return_id}
+                            <div className="cell-sub">
+                              <button type="button" className="btn-link mono" onClick={() => openRelatedDoc('Sales Invoice', q.sales_invoice_id)}>
+                                {q.sales_invoice_id}
                               </button>
                             </div>
-                          ) : (
-                            <span className="muted">Reviewed</span>
-                          )}
-                        </td>
-                      </tr>
+                          </td>
+                          <td data-label="Customer">{q.party_name}</td>
+                          <td data-label="Medicine">
+                            <div className="cell-title">{q.medicine_name}</div>
+                            <div className="cell-sub mono">{q.batch_no} · {q.reason}</div>
+                          </td>
+                          <td data-label="Qty" className="num cell-title">{qtyStr} Str</td>
+                          <td data-label="Credit" className="num">{fmtMoney(q.credit_amount)}</td>
+                          <td data-label="Status">
+                            <span className={`badge ${q.status === 'QUARANTINE' ? 'badge--warn' : q.status === 'APPROVED_RESTOCK' ? 'badge--ok' : 'badge--danger'}`}>
+                              {q.status === 'QUARANTINE' ? 'Pending' : q.status === 'APPROVED_RESTOCK' ? 'Approved' : 'Scrapped'}
+                            </span>
+                          </td>
+                          <td data-label="Action" className="num" style={{ whiteSpace: 'nowrap' }}>
+                            {q.status === 'QUARANTINE' ? (
+                              <div style={{ display: 'inline-flex', gap: 6 }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-tint btn--xs"
+                                  disabled={!canApprove}
+                                  title={canApprove ? 'Approve restock and credit' : 'View only — permission disabled'}
+                                  onClick={() => onInspectQuarantine && onInspectQuarantine(q.id, true)}
+                                >
+                                  Approve &amp; Credit
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger-tint btn--xs"
+                                  disabled={!canApprove}
+                                  title={canApprove ? 'Reject and scrap' : 'View only — permission disabled'}
+                                  onClick={() => onInspectQuarantine && onInspectQuarantine(q.id, false)}
+                                >
+                                  Scrap
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="muted">Reviewed</span>
+                            )}
+                          </td>
+                        </tr>
                       );
                     })
                   )}
@@ -919,6 +835,135 @@ export default function ClosingsControlPage({
         </div>
       )}
 
+      {/* Resubmit Closing Popup Modal */}
+      {resubmitModal && (() => {
+        const dc = resubmitModal.closing;
+        const sysCash = Number(dc.expected_cash || 0);
+        const sysUpi = Number(dc.expected_upi || 0);
+        const diffC = round2((Number(resubmitModal.actualCash) || 0) + (Number(resubmitModal.expenseAmount) || 0) - sysCash);
+        const diffU = round2((Number(resubmitModal.actualUpi) || 0) - sysUpi);
+        const hasVar = Math.abs(diffC) >= 0.01 || Math.abs(diffU) >= 0.01;
+        return (
+          <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setResubmitModal(null); }}>
+            <div className="modal" style={{ maxWidth: 520 }}>
+              <div className="modal-head">
+                <div>
+                  <h3 className="panel-title">Resubmit Closing ({fmtDate(dc.business_date)})</h3>
+                  {dc.note && <div className="cell-sub text-danger">{dc.note}</div>}
+                </div>
+                <RedCloseButton onClick={() => setResubmitModal(null)} size="xs" />
+              </div>
+              <form onSubmit={handleResubmitSubmit}>
+                <div className="modal-body stack-sm">
+                  <div className="grid-2">
+                    <div className="glass-well" style={{ padding: '8px 12px' }}>
+                      <div className="cell-sub">System Cash</div>
+                      <strong>{fmtINR(sysCash)}</strong>
+                    </div>
+                    <div className="glass-well" style={{ padding: '8px 12px' }}>
+                      <div className="cell-sub">System UPI</div>
+                      <strong>{fmtINR(sysUpi)}</strong>
+                    </div>
+                  </div>
+                  <div className="grid-3">
+                    <div className="field">
+                      <label className="label">Physical Cash (₹)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        required
+                        className="input num"
+                        value={resubmitModal.actualCash}
+                        onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
+                        onChange={e => setResubmitModal(prev => ({ ...prev, actualCash: e.target.value }))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="label">UPI Settled (₹)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        required
+                        className="input num"
+                        value={resubmitModal.actualUpi}
+                        onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
+                        onChange={e => setResubmitModal(prev => ({ ...prev, actualUpi: e.target.value }))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="label">Expense / Kharch (₹)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className="input num"
+                        value={resubmitModal.expenseAmount}
+                        onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
+                        onChange={e => setResubmitModal(prev => ({ ...prev, expenseAmount: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                  {(Number(resubmitModal.expenseAmount) > 0 || hasVar) && (
+                    <div className={`cell-sub ${hasVar ? 'text-danger' : 'text-ok'}`} style={{ fontWeight: 600 }}>
+                      {hasVar
+                        ? `Difference: Cash ${diffC >= 0 ? '+' : ''}${fmtINR(diffC)} · UPI ${diffU >= 0 ? '+' : ''}${fmtINR(diffU)}`
+                        : 'Balanced with Expense'}
+                    </div>
+                  )}
+                  <div className="field">
+                    <label className="label">
+                      Note / Expense Remark{Number(resubmitModal.expenseAmount) > 0 ? ' *' : ' (Optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      className="input"
+                      required={Number(resubmitModal.expenseAmount) > 0}
+                      placeholder="Explain recount or petty expense"
+                      value={resubmitModal.note}
+                      onChange={e => setResubmitModal(prev => ({ ...prev, note: e.target.value }))}
+                    />
+                  </div>
+                </div>
+                <div className="modal-foot">
+                  <button type="submit" className="btn btn-primary">Submit for Approval</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Admin Send Back Modal */}
+      {rejectDraft && (
+        <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) setRejectDraft(null); }}>
+          <div className="modal" style={{ maxWidth: 460 }}>
+            <div className="modal-head">
+              <h3 className="panel-title">Send Back Closing ({fmtDate(rejectDraft.business_date)})</h3>
+              <RedCloseButton onClick={() => setRejectDraft(null)} size="xs" />
+            </div>
+            <form onSubmit={confirmSendBack}>
+              <div className="modal-body stack-sm">
+                <div className="field">
+                  <label className="label">Instruction for Operator (Optional)</label>
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="e.g. Recount cash drawer or mention expense bill"
+                    value={rejectDraft.reason}
+                    onChange={e => setRejectDraft(prev => ({ ...prev, reason: e.target.value }))}
+                  />
+                </div>
+              </div>
+              <div className="modal-foot">
+                <button type="submit" className="btn btn-close-danger">Send Back to Operator</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Closings KPI Card Detail Popup */}
       <CardDetailModal
         open={Boolean(cardModal)}
@@ -927,7 +972,7 @@ export default function ClosingsControlPage({
         loading={Boolean(cardModal?.loading)}
         onClose={() => setCardModal(null)}
       >
-        {(cardModal?.key === 'cash' || cardModal?.key === 'upi' || cardModal?.key === 'overall_collection') && (
+        {(cardModal?.key === 'cash' || cardModal?.key === 'upi') && (
           <div className="table-wrap">
             <table className="tbl">
               <thead>
@@ -943,7 +988,7 @@ export default function ClosingsControlPage({
                   <tr><td colSpan={4} className="empty-cell">No entries found for this counter.</td></tr>
                 ) : (
                   cardModal.data.items.map(l => {
-                    const netAmt = cardModal.key === 'overall_collection' ? l.amount : (l.credit - l.debit);
+                    const netAmt = l.credit - l.debit;
                     return (
                       <tr key={l.id}>
                         <td data-label="Ref"><div className="mono cell-title">{l.ref_doc}</div><div className="cell-sub date-nowrap">{fmtDate(l.date)}</div></td>
@@ -959,7 +1004,7 @@ export default function ClosingsControlPage({
           </div>
         )}
 
-        {(cardModal?.key === 'credit_sales' || cardModal?.key === 'overall_revenue') && (
+        {cardModal?.key === 'credit_sales' && (
           <div className="table-wrap">
             <table className="tbl">
               <thead>
@@ -967,22 +1012,20 @@ export default function ClosingsControlPage({
                   <th>Invoice #</th>
                   <th>Customer</th>
                   <th className="num">Total</th>
-                  <th className="num">{cardModal.key === 'credit_sales' ? 'Credit Due' : 'Paid'}</th>
+                  <th className="num">Credit Due</th>
                   <th className="num">View</th>
                 </tr>
               </thead>
               <tbody>
                 {!(cardModal.data?.items?.length) ? (
-                  <tr><td colSpan={5} className="empty-cell">No invoices found.</td></tr>
+                  <tr><td colSpan={5} className="empty-cell">No credit invoices pending.</td></tr>
                 ) : (
                   cardModal.data.items.map(inv => (
                     <tr key={inv.id}>
                       <td data-label="Invoice #" className="mono cell-title">{inv.id}<div className="cell-sub date-nowrap">{fmtDate(inv.date)}</div></td>
                       <td data-label="Customer" className="cell-title">{inv.party_name}</td>
                       <td data-label="Total" className="num">{fmtINR(inv.total)}</td>
-                      <td data-label={cardModal.key === 'credit_sales' ? 'Due' : 'Paid'} className={`num cell-title ${cardModal.key === 'credit_sales' ? 'text-warn' : 'text-ok'}`}>
-                        {fmtINR(cardModal.key === 'credit_sales' ? inv.credit_due : inv.paid)}
-                      </td>
+                      <td data-label="Due" className="num cell-title text-warn">{fmtINR(inv.credit_due)}</td>
                       <td data-label="View" className="num">
                         <button type="button" className="btn btn-tint btn--xs" onClick={() => { setCardModal(null); openRelatedDoc('SALE', inv.id); }}>
                           View
@@ -996,49 +1039,14 @@ export default function ClosingsControlPage({
           </div>
         )}
 
-        {cardModal?.key === 'stock_inward' && (
-          <div className="table-wrap">
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>Voucher #</th>
-                  <th>Supplier &amp; Bill Ref</th>
-                  <th>GST Type</th>
-                  <th className="num">Total</th>
-                  <th className="num">View</th>
-                </tr>
-              </thead>
-              <tbody>
-                {!(cardModal.data?.items?.length) ? (
-                  <tr><td colSpan={5} className="empty-cell">No stock purchase bills recorded yet.</td></tr>
-                ) : (
-                  cardModal.data.items.map(p => (
-                    <tr key={p.id}>
-                      <td data-label="Voucher #" className="mono cell-title">{p.id}<div className="cell-sub date-nowrap">{fmtDate(p.date)}</div></td>
-                      <td data-label="Supplier"><div className="cell-title">{p.supplier_name}</div><div className="cell-sub mono">{p.supplier_inv_no}</div></td>
-                      <td data-label="GST" className="mono">{p.gst_type}</td>
-                      <td data-label="Total" className="num cell-title">{p.total === null ? 'Restricted' : fmtINR(p.total)}</td>
-                      <td data-label="View" className="num">
-                        <button type="button" className="btn btn-tint btn--xs" onClick={() => { setCardModal(null); openRelatedDoc('PURCHASE', p.id); }}>
-                          View
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        )}
-
         {cardModal?.key === 'closing_status' && (() => {
           const dc = cardModal.data?.closing;
-          if (!dc) return <div className="empty-cell">Day closing is currently Open (not yet submitted for today).</div>;
+          if (!dc) return <div className="empty-cell">Day closing is currently Open (not yet submitted).</div>;
           return (
             <div className="stack-md">
               <div className="grid-3">
                 <div className="glass-well" style={{ padding: '10px 12px' }}>
-                  <div className="cell-sub">Expected Cash / UPI</div>
+                  <div className="cell-sub">System Cash / UPI</div>
                   <strong>{fmtMoney(dc.expected_cash)} / {fmtMoney(dc.expected_upi)}</strong>
                 </div>
                 <div className="glass-well" style={{ padding: '10px 12px' }}>
@@ -1046,15 +1054,14 @@ export default function ClosingsControlPage({
                   <strong>{dc.actual_cash === null ? '—' : `${fmtMoney(dc.actual_cash)} / ${fmtMoney(dc.actual_upi)}`}</strong>
                 </div>
                 <div className="glass-well" style={{ padding: '10px 12px' }}>
-                  <div className="cell-sub">Petty Expense Claimed</div>
+                  <div className="cell-sub">Expense Claimed</div>
                   <strong className={Number(dc.expense_amount || 0) > 0 ? 'text-warn' : ''}>{fmtMoney(dc.expense_amount || 0)}</strong>
                 </div>
               </div>
               {(dc.expense_note || dc.note) && (
                 <div className="glass-well" style={{ padding: '10px 14px' }}>
-                  <div className="label" style={{ marginBottom: 4 }}>Expense Remarks &amp; Approval Note</div>
-                  {dc.expense_note && <div style={{ fontSize: 13 }}><strong>Expense Remark:</strong> {dc.expense_note}</div>}
-                  {dc.note && <div style={{ fontSize: 12.5, marginTop: 4 }} className="secondary">{dc.note}</div>}
+                  {dc.expense_note && <div style={{ fontSize: 13 }}><strong>Expense:</strong> {dc.expense_note}</div>}
+                  {dc.note && <div style={{ fontSize: 12.5, marginTop: dc.expense_note ? 4 : 0 }} className="secondary">{dc.note}</div>}
                 </div>
               )}
             </div>

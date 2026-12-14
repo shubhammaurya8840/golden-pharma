@@ -207,8 +207,8 @@ export default function OverviewPage({
           <div className="kpi-sub date-nowrap">{todaySalesCount} bill{todaySalesCount === 1 ? '' : 's'} today ({fmtDate(today)})</div>
         </div>
 
-        <div {...cardKeyProps('parties_due', 'Customer Receivables & Supplier Payables', `Net Receivable ${fmtINR(totalReceivable)} · Payable ${fmtINR(totalPayable)}`)}>
-          <div className="kpi-label">Receivable / Payable</div>
+        <div {...cardKeyProps('parties_due', 'Customer Receivables & Supplier Payables', `Customer Receivable ${fmtINR(totalReceivable)} · Supplier Payable ${fmtINR(totalPayable)}`)}>
+          <div className="kpi-label">Customer Receivable</div>
           <div className="kpi-val">{fmtINR(totalReceivable)}</div>
           <div className="kpi-sub">Supplier Payable: {fmtINR(totalPayable)}</div>
         </div>
