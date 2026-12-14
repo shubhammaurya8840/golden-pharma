@@ -1297,7 +1297,9 @@ function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast 
   const [gstin, setGstin] = useState(partyModal.data?.gstin || '09AAECA1122K1Z1');
   const [dlNo, setDlNo] = useState(partyModal.data?.dlNo || 'UP-20-77123');
   const [dlExpiry, setDlExpiry] = useState(partyModal.data?.dlExpiry || addDays(today, 365));
-  const [openingBalance, setOpeningBalance] = useState(partyModal.data?.openingBalance ?? 0);
+  const [openingBalance, setOpeningBalance] = useState(
+    partyModal.data?.openingBalance ? partyModal.data.openingBalance : ''
+  );
   const [formErr, setFormErr] = useState('');
 
   const stateList = states && states.length > 0
@@ -1449,6 +1451,7 @@ function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast 
                   name="openingBalance"
                   type="number"
                   step="0.01"
+                  placeholder="0"
                   className="input num"
                   value={openingBalance}
                   onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true, allowNegative: true })}
@@ -1851,7 +1854,7 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onDele
 }
 
 function StockBatchModal({ stockModal, db, today, onClose, onSubmit }) {
-  const [cartons, setCartons] = useState(0);
+  const [cartons, setCartons] = useState('');
   const [strips, setStrips] = useState(1);
   const [purchaseRate, setPurchaseRate] = useState(round2((stockModal.ptr_per_strip || 50) * 0.85));
   const [saleRateStrip, setSaleRateStrip] = useState(round2(stockModal.ptr_per_strip || 50));
@@ -1895,11 +1898,11 @@ function StockBatchModal({ stockModal, db, today, onClose, onSubmit }) {
             <div className="grid-2">
               <div className="field">
                 <label className="label">Cartons (1C = {spb} Str)</label>
-                <input name="cartons" type="number" min="0" required className="input num" value={cartons} onKeyDown={e => blockNonNumericKey(e)} onChange={e => setCartons(e.target.value)} />
+                <input name="cartons" type="number" min="0" placeholder="0" className="input num" value={cartons} onKeyDown={e => blockNonNumericKey(e)} onChange={e => setCartons(e.target.value)} />
               </div>
               <div className="field">
                 <label className="label">Strips</label>
-                <input name="strips" type="number" min="0" required className="input num" value={strips} onKeyDown={e => blockNonNumericKey(e)} onChange={e => setStrips(e.target.value)} />
+                <input name="strips" type="number" min="0" placeholder="0" className="input num" value={strips} onKeyDown={e => blockNonNumericKey(e)} onChange={e => setStrips(e.target.value)} />
               </div>
             </div>
             <div className="notice" style={{ padding: '8px 12px', fontSize: 12 }}>

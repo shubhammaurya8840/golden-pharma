@@ -3,6 +3,53 @@ import { createRoot } from 'react-dom/client';
 import './styles/liquidGlass.css';
 import App from './App';
 
+// Global numeric input UX fix: whenever an <input type="number"> holds "0",
+// highlight it on focus/click and overwrite "0" on first digit typed instead of inserting to the left ("50").
+if (typeof document !== 'undefined') {
+  const nativeValueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+
+  const selectZero = el => {
+    if (el && el.tagName === 'INPUT' && el.type === 'number' && !el.readOnly && !el.disabled && el.value === '0') {
+      requestAnimationFrame(() => {
+        try {
+          if (document.activeElement === el && el.value === '0') el.select();
+        } catch (_) {}
+      });
+    }
+  };
+
+  document.addEventListener('focusin', e => selectZero(e.target));
+  document.addEventListener('mouseup', e => selectZero(e.target));
+
+  document.addEventListener(
+    'keydown',
+    e => {
+      const el = e.target;
+      if (
+        el &&
+        el.tagName === 'INPUT' &&
+        el.type === 'number' &&
+        !el.readOnly &&
+        !el.disabled &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        /^[0-9]$/.test(e.key) &&
+        el.value === '0'
+      ) {
+        e.preventDefault();
+        if (nativeValueSetter) {
+          nativeValueSetter.call(el, e.key);
+        } else {
+          el.value = e.key;
+        }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    },
+    true
+  );
+}
+
 class AppErrorBoundary extends React.Component {
   constructor(props) {
     super(props);

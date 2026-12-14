@@ -109,7 +109,7 @@ export default function ReturnsAuditPage({
   const [retInvId, setRetInvId] = useState('');
   const selectedInv = returnableInvoices.find(i => i.id === retInvId) || returnableInvoices[0] || null;
   const [retItemIdx, setRetItemIdx] = useState(0);
-  const [retCtn, setRetCtn] = useState(0);
+  const [retCtn, setRetCtn] = useState('');
   const [retStr, setRetStr] = useState(1);
   const [retReason, setRetReason] = useState('Customer return');
   const [disposition, setDisposition] = useState('RESTOCK'); // 'RESTOCK' | 'SCRAP'
@@ -320,11 +320,11 @@ export default function ReturnsAuditPage({
                     <div className="grid-3">
                       <div>
                         <label className="label">Return Cartons (1C = {retMed.strips_per_box} Str)</label>
-                        <input type="number" min="0" className="input num" value={retCtn} onKeyDown={e => blockNonNumericKey(e)} onChange={e => setRetCtn(Number(e.target.value) || 0)} />
+                        <input type="number" min="0" placeholder="0" className="input num" value={retCtn} onKeyDown={e => blockNonNumericKey(e)} onChange={e => setRetCtn(e.target.value === '' ? '' : Math.max(0, Number(e.target.value) || 0))} />
                       </div>
                       <div>
                         <label className="label">Return Strips</label>
-                        <input type="number" min="0" className="input num" value={retStr} onKeyDown={e => blockNonNumericKey(e)} onChange={e => setRetStr(Number(e.target.value) || 0)} />
+                        <input type="number" min="0" placeholder="0" className="input num" value={retStr} onKeyDown={e => blockNonNumericKey(e)} onChange={e => setRetStr(e.target.value === '' ? '' : Math.max(0, Number(e.target.value) || 0))} />
                       </div>
                       <div className="glass-well" style={{ padding: '8px 12px' }}>
                         <div className="cell-sub">{canApprove && disposition === 'RESTOCK' ? 'Credit to Customer' : 'Return Value'}</div>

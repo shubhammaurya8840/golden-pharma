@@ -30,7 +30,7 @@ function createEmptyRow(today, defaults = {}) {
     purchase_rate_per_strip: 60,
     purchaseRateEdited: false,
     cartons: 1,
-    strips: 0,
+    strips: '',
     expiry_date: addDays(today, 365),
     min_strips: 30
   };
@@ -608,7 +608,7 @@ export default function AddMedicineIntakePage({
                     <input
                       type="number"
                       min="0"
-                      required
+                      placeholder="0"
                       className="input num"
                       value={r.cartons}
                       onKeyDown={e => blockNonNumericKey(e)}
@@ -620,7 +620,7 @@ export default function AddMedicineIntakePage({
                     <input
                       type="number"
                       min="0"
-                      required
+                      placeholder="0"
                       className="input num"
                       value={r.strips}
                       onKeyDown={e => blockNonNumericKey(e)}

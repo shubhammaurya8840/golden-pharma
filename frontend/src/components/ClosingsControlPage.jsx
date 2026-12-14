@@ -83,9 +83,9 @@ export default function ClosingsControlPage({
   const expectedCash = cs ? cs.expectedCash : Math.max(0, round2(todayCashSys));
   const expectedUpi = cs ? cs.expectedUpi : Math.max(0, round2(todayUpiSys));
 
-  const [actualCash, setActualCash] = useState(expectedCash);
-  const [actualUpi, setActualUpi] = useState(expectedUpi);
-  const [expenseAmount, setExpenseAmount] = useState(0);
+  const [actualCash, setActualCash] = useState(expectedCash > 0 ? expectedCash : '');
+  const [actualUpi, setActualUpi] = useState(expectedUpi > 0 ? expectedUpi : '');
+  const [expenseAmount, setExpenseAmount] = useState('');
   const [note, setNote] = useState('');
 
   // Modal Popups: Resubmit Closing + Admin Send Back + KPI Card Detail
@@ -94,9 +94,9 @@ export default function ClosingsControlPage({
   const [cardModal, setCardModal] = useState(null); // { key, title, subtitle, loading, data }
 
   useEffect(() => {
-    setActualCash(expectedCash);
-    setActualUpi(expectedUpi);
-    setExpenseAmount(0);
+    setActualCash(expectedCash > 0 ? expectedCash : '');
+    setActualUpi(expectedUpi > 0 ? expectedUpi : '');
+    setExpenseAmount('');
     setNote('');
   }, [expectedCash, expectedUpi, todayClosing?.id, todayClosing?.status]);
 
@@ -199,17 +199,20 @@ export default function ClosingsControlPage({
       expense_note: Number(expenseAmount) > 0 ? cleanNote : '',
       note: cleanNote
     });
-    setExpenseAmount(0);
+    setExpenseAmount('');
     setNote('');
   }
 
   function openResubmitPopup(dc) {
     if (!dc || !canSubmitEod) return;
+    const initCash = dc.actual_cash !== null && dc.actual_cash !== undefined ? Number(dc.actual_cash) : Number(dc.expected_cash || 0);
+    const initUpi = dc.actual_upi !== null && dc.actual_upi !== undefined ? Number(dc.actual_upi) : Number(dc.expected_upi || 0);
+    const initExp = Number(dc.expense_amount || 0);
     setResubmitModal({
       closing: dc,
-      actualCash: dc.actual_cash ?? dc.expected_cash ?? 0,
-      actualUpi: dc.actual_upi ?? dc.expected_upi ?? 0,
-      expenseAmount: dc.expense_amount ?? 0,
+      actualCash: initCash > 0 ? initCash : '',
+      actualUpi: initUpi > 0 ? initUpi : '',
+      expenseAmount: initExp > 0 ? initExp : '',
       note: dc.expense_note || ''
     });
   }
@@ -410,11 +413,11 @@ export default function ClosingsControlPage({
                       min="0"
                       step="0.01"
                       className="input num"
+                      placeholder="0"
                       value={actualCash}
                       disabled={!canSubmitEod}
                       onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
                       onChange={e => setActualCash(e.target.value)}
-                      required
                     />
                   </div>
                   <div>
@@ -424,11 +427,11 @@ export default function ClosingsControlPage({
                       min="0"
                       step="0.01"
                       className="input num"
+                      placeholder="0"
                       value={actualUpi}
                       disabled={!canSubmitEod}
                       onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
                       onChange={e => setActualUpi(e.target.value)}
-                      required
                     />
                   </div>
                   <div>
@@ -872,7 +875,7 @@ export default function ClosingsControlPage({
                         type="number"
                         min="0"
                         step="0.01"
-                        required
+                        placeholder="0"
                         className="input num"
                         value={resubmitModal.actualCash}
                         onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
@@ -885,7 +888,7 @@ export default function ClosingsControlPage({
                         type="number"
                         min="0"
                         step="0.01"
-                        required
+                        placeholder="0"
                         className="input num"
                         value={resubmitModal.actualUpi}
                         onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
@@ -898,6 +901,7 @@ export default function ClosingsControlPage({
                         type="number"
                         min="0"
                         step="0.01"
+                        placeholder="0"
                         className="input num"
                         value={resubmitModal.expenseAmount}
                         onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}

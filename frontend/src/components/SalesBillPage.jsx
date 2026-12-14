@@ -63,7 +63,7 @@ export default function SalesBillPage({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [recentMedIds, setRecentMedIds] = useState(() => readRecentMedIds());
   const [items, setItems] = useState([]);
-  const [receivedNow, setReceivedNow] = useState(0);
+  const [receivedNow, setReceivedNow] = useState('');
   const [payMode, setPayMode] = useState('UPI');
   const [payDetails, setPayDetails] = useState(EMPTY_PAY_DETAILS);
   const searchRef = useRef(null);
@@ -242,7 +242,9 @@ export default function SalesBillPage({
       const addedBase = toBaseTablets(med, addCartons, addStrips, 0);
       const curBase = toBaseTablets(med, cur.cartons, cur.strips, cur.tabs);
       if (curBase + addedBase <= avail) {
-        next[existingIdx] = { ...cur, cartons: cur.cartons + addCartons, strips: cur.strips + addStrips };
+        const nextCtn = (Number(cur.cartons) || 0) + addCartons;
+        const nextStr = (Number(cur.strips) || 0) + addStrips;
+        next[existingIdx] = { ...cur, cartons: nextCtn > 0 ? nextCtn : '', strips: nextStr > 0 ? nextStr : '' };
         setItems(next);
       } else {
         const nextFefo = getFEFOBatch(db.batches, activeShop.shop_id, medId, existingBatchIds);
@@ -252,8 +254,8 @@ export default function SalesBillPage({
             {
               medicine_id: med.id,
               batch_id: nextFefo.id,
-              cartons: addCartons,
-              strips: addStrips,
+              cartons: addCartons > 0 ? addCartons : '',
+              strips: addStrips > 0 ? addStrips : '',
               tabs: 0,
               rate_per_base: nextFefo.pts_per_base,
               disc_pct: 0
@@ -268,13 +270,14 @@ export default function SalesBillPage({
       const initialBase = toBaseTablets(med, addCartons, addStrips, 0);
       const fitStrips = initialBase <= avail ? addStrips : Math.floor(avail / med.tabs_per_strip);
       const fitTabs = initialBase <= avail ? 0 : (fitStrips === 0 ? Math.min(avail, 5) : 0);
+      const safeCtn = initialBase <= avail ? addCartons : 0;
       setItems([
         ...items,
         {
           medicine_id: med.id,
           batch_id: batch.id,
-          cartons: initialBase <= avail ? addCartons : 0,
-          strips: fitStrips,
+          cartons: safeCtn > 0 ? safeCtn : '',
+          strips: fitStrips > 0 ? fitStrips : '',
           tabs: fitTabs,
           rate_per_base: batch.pts_per_base,
           disc_pct: 0
@@ -378,7 +381,7 @@ export default function SalesBillPage({
 
       onSaveSale(invPayload, deductions);
       setItems([]);
-      setReceivedNow(0);
+      setReceivedNow('');
       setPayDetails(EMPTY_PAY_DETAILS);
     } catch (err) {
       onToast(err.message, 'err');
@@ -714,20 +717,22 @@ export default function SalesBillPage({
                         <input
                           type="number"
                           min="0"
+                          placeholder="0"
                           className={`input input--sm num num-in ${qtyBad ? 'input-err' : ''}`}
                           value={l.cartons}
                           onKeyDown={e => blockNonNumericKey(e)}
-                          onChange={e => updateLine(l.idx, { cartons: Math.max(0, Number(e.target.value) || 0), tabs: 0 })}
+                          onChange={e => updateLine(l.idx, { cartons: e.target.value === '' ? '' : Math.max(0, Number(e.target.value) || 0), tabs: 0 })}
                         />
                       </td>
                       <td className="num">
                         <input
                           type="number"
                           min="0"
+                          placeholder="0"
                           className={`input input--sm num num-in ${qtyBad ? 'input-err' : ''}`}
                           value={l.strips}
                           onKeyDown={e => blockNonNumericKey(e)}
-                          onChange={e => updateLine(l.idx, { strips: Math.max(0, Number(e.target.value) || 0), tabs: 0 })}
+                          onChange={e => updateLine(l.idx, { strips: e.target.value === '' ? '' : Math.max(0, Number(e.target.value) || 0), tabs: 0 })}
                         />
                         <div className="cell-sub">{lineStr} Str</div>
                       </td>
@@ -736,10 +741,11 @@ export default function SalesBillPage({
                           type="number"
                           min="0"
                           step="0.5"
+                          placeholder="0"
                           className="input input--sm num rate-in"
                           value={ratePerStrip}
                           onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
-                          onChange={e => updateLine(l.idx, { rate_per_base: round2((Number(e.target.value) || 0) / tps) })}
+                          onChange={e => updateLine(l.idx, { rate_per_base: e.target.value === '' ? '' : round2((Number(e.target.value) || 0) / tps) })}
                         />
                         {l.belowCost && (
                           <div style={{ fontSize: 10.5, fontWeight: 600 }} className="text-warn">
@@ -776,7 +782,7 @@ export default function SalesBillPage({
                 const tps = Math.max(1, Number(l.med.tabs_per_strip) || 1);
                 const availStr = toStrips(l.availBase, l.med);
                 const lineStr = toStrips(l.baseQty, l.med);
-                const ratePerStrip = round2((Number(l.rate_per_base) || 0) * tps);
+                const ratePerStrip = l.rate_per_base === '' ? '' : round2((Number(l.rate_per_base) || 0) * tps);
                 return (
                   <div key={`m-${l.medicine_id}-${l.batch_id}-${l.idx}`} className="line-card">
                     <div className="line-card-head">
@@ -813,17 +819,17 @@ export default function SalesBillPage({
                     <div className="grid-2">
                       <div>
                         <label className="label">Cartons</label>
-                        <input type="number" min="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.cartons} onKeyDown={e => blockNonNumericKey(e)} onChange={e => updateLine(l.idx, { cartons: Math.max(0, Number(e.target.value) || 0), tabs: 0 })} />
+                        <input type="number" min="0" placeholder="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.cartons} onKeyDown={e => blockNonNumericKey(e)} onChange={e => updateLine(l.idx, { cartons: e.target.value === '' ? '' : Math.max(0, Number(e.target.value) || 0), tabs: 0 })} />
                       </div>
                       <div>
                         <label className="label">Strips ({lineStr} Str)</label>
-                        <input type="number" min="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.strips} onKeyDown={e => blockNonNumericKey(e)} onChange={e => updateLine(l.idx, { strips: Math.max(0, Number(e.target.value) || 0), tabs: 0 })} />
+                        <input type="number" min="0" placeholder="0" className={`input input--sm num ${qtyBad ? 'input-err' : ''}`} value={l.strips} onKeyDown={e => blockNonNumericKey(e)} onChange={e => updateLine(l.idx, { strips: e.target.value === '' ? '' : Math.max(0, Number(e.target.value) || 0), tabs: 0 })} />
                       </div>
                     </div>
 
                     <div>
                       <label className="label">Rate / Strip (₹)</label>
-                      <input type="number" min="0" step="0.5" className="input input--sm num" value={ratePerStrip} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => updateLine(l.idx, { rate_per_base: round2((Number(e.target.value) || 0) / tps) })} />
+                      <input type="number" min="0" step="0.5" placeholder="0" className="input input--sm num" value={ratePerStrip} onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })} onChange={e => updateLine(l.idx, { rate_per_base: e.target.value === '' ? '' : round2((Number(e.target.value) || 0) / tps) })} />
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 6, borderTop: '1px solid var(--line-subtle)' }}>
@@ -855,6 +861,7 @@ export default function SalesBillPage({
                   type="number"
                   min="0"
                   step="0.01"
+                  placeholder="0"
                   className={`input input--sm num ${calcLines.receivedInvalid ? 'input-err' : ''}`}
                   value={receivedNow}
                   onKeyDown={e => blockNonNumericKey(e, { allowDecimal: true })}
