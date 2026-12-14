@@ -192,7 +192,6 @@ export default function InvoiceModal({ doc, parties, medicines = [], onClose }) 
         </div>
 
         <div className="modal-foot no-print">
-          <RedCloseButton onClick={onClose} size="md" />
           <button type="button" className="btn btn-primary" onClick={handlePrint}>Print / Save PDF</button>
         </div>
       </div>

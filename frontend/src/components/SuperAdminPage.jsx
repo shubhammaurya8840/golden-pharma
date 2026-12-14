@@ -469,9 +469,6 @@ export default function SuperAdminPage({ db, onToast }) {
                   </div>
                 )}
               </div>
-              <div className="modal-foot">
-                <RedCloseButton onClick={() => setInspectLog(null)} size="sm" />
-              </div>
             </div>
           </div>
         );

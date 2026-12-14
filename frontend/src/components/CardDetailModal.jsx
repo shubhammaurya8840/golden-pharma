@@ -46,14 +46,13 @@ export default function CardDetailModal({
           )}
         </div>
 
-        <div className="modal-foot">
-          <RedCloseButton onClick={onClose} size="sm" />
-          {footerAction && (
+        {footerAction && (
+          <div className="modal-foot">
             <button type="button" className="btn btn-primary btn--sm" onClick={footerAction.onClick}>
               {footerAction.label}
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );
