@@ -72,6 +72,7 @@ export async function ensureSchema() {
       await pool.query("ALTER TABLE notifications ADD CONSTRAINT notifications_type_check CHECK (type IN ('APPROVAL', 'EOD', 'ALERT', 'SECURITY', 'INFO', 'REMINDER'))");
       await pool.query('ALTER TABLE batches ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()');
       await pool.query('CREATE INDEX IF NOT EXISTS idx_batches_created ON batches (shop_id, created_at DESC, id DESC)');
+      await pool.query('ALTER TABLE medicine_categories ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE');
     })();
   }
   return initPromise;

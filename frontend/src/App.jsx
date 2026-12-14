@@ -29,6 +29,7 @@ import InvoiceModal from './components/InvoiceModal';
 import PaymentModeDetails, { EMPTY_PAY_DETAILS, PAYMENT_MODE_OPTIONS } from './components/PaymentModeDetails';
 import SweetAlertModal from './components/SweetAlertModal';
 import { RedCloseButton } from './components/ActionIcons';
+import MasterComboInput from './components/MasterComboInput';
 
 const SESSION_KEY = 'golden_pharma_session_v2';
 
@@ -599,6 +600,18 @@ export default function App() {
     }
   }
 
+  async function handleDeleteMedicine(med) {
+    if (!canEditInv || !med?.id) return;
+    try {
+      await apiRequest(`/inventory/medicines/${med.id}`, { method: 'DELETE' });
+      setMedModal(null);
+      toast(`Deleted "${med.name}" from Inventory.`, 'ok');
+      await refreshState({ silent: true });
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  }
+
   async function saveMedicineModal(e) {
     e.preventDefault();
     if (!canEditInv) return;
@@ -606,9 +619,19 @@ export default function App() {
     const name = f.medName.value.trim().replace(/\s+/g, ' ');
     const brand = f.brand.value.trim().replace(/\s+/g, ' ');
     const hsn = f.hsn.value.trim();
+    const category = (f.category.value || '').trim().replace(/\s+/g, ' ') || 'General Medicine';
+    const baseUnit = (f.baseUnit.value || '').trim().replace(/\s+/g, ' ') || 'Tablet';
+    const rackId = (f.rackId.value || '').trim().toUpperCase().replace(/\s+/g, '-');
+    const gstNum = Number(String(f.gstRate.value ?? '').trim());
     const valErr =
       validateMedicineName(name) ||
       validateBusinessName(brand, 'Brand / Manufacturer') ||
+      (category.length < 2 ? 'Category must be at least 2 characters.' : '') ||
+      (!/^[A-Za-z][A-Za-z0-9\s/-]{1,29}$/.test(baseUnit) ? 'Pack Unit must be 2-30 letters.' : '') ||
+      (!/^[A-Z0-9-]{2,24}$/.test(rackId) ? 'Rack ID must be 2-24 chars.' : '') ||
+      (!Number.isFinite(gstNum) || gstNum < 0 || gstNum > 100 || String(f.gstRate.value).trim() === ''
+        ? 'GST % must be 0 to 100.'
+        : '') ||
       validateHsn(hsn);
     if (valErr) {
       return toast(valErr, 'err');
@@ -618,13 +641,13 @@ export default function App() {
     const payload = {
       name,
       brand,
-      category: f.category.value.trim() || 'General Medicine',
-      base_unit: f.baseUnit.value,
+      category,
+      base_unit: baseUnit,
       tabs_per_strip: tps,
       strips_per_box: Math.max(1, Number(f.stripsPerBox.value) || 1),
-      rack_id: f.rackId.value.trim().toUpperCase(),
+      rack_id: rackId,
       hsn,
-      gst_rate: Number(f.gstRate.value) || 12,
+      gst_rate: gstNum,
       barcode: f.barcode.value.trim(),
       mrp_per_strip: Number(f.mrp.value) || 0,
       ptr_per_strip: Number(f.ptr.value) || 0,
@@ -1095,6 +1118,8 @@ export default function App() {
           today={today}
           onClose={() => setMedModal(null)}
           onSubmit={saveMedicineModal}
+          onDelete={handleDeleteMedicine}
+          onToast={toast}
           onSwitchToStock={targetMed => {
             setMedModal(null);
             setStockModal(targetMed);
@@ -1245,7 +1270,6 @@ export default function App() {
                   />
                 </div>
                 <div className="modal-foot">
-                  <button type="button" className="btn btn-glass" onClick={() => setPayModal(null)}>Cancel</button>
                   <button type="submit" className="btn btn-primary">Save Payment</button>
                 </div>
               </form>
@@ -1375,7 +1399,7 @@ function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast 
                 />
               </div>
               <div className="field">
-                <label className="label">State (Master)</label>
+                <label className="label">State</label>
                 <select name="stateCode" required className="select" value={stateCode} onChange={e => setStateCode(e.target.value)}>
                   {stateList.map(st => (
                     <option key={st.code} value={st.code}>
@@ -1434,7 +1458,6 @@ function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast 
             </div>
           </div>
           <div className="modal-foot">
-            <button type="button" className="btn btn-glass" onClick={onClose}>Cancel</button>
             <button type="submit" className="btn btn-primary">{partyModal.mode === 'edit' ? `Update ${fixedType}` : `Save ${fixedType}`}</button>
           </div>
         </form>
@@ -1443,24 +1466,114 @@ function PartyFormModal({ partyModal, states, today, onClose, onSubmit, onToast 
   );
 }
 
-function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwitchToStock }) {
+function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onDelete, onToast, onSwitchToStock }) {
   const [medName, setMedName] = useState(medModal.data?.name || '');
   const [brand, setBrand] = useState(medModal.data?.brand || '');
+  const [category, setCategory] = useState(medModal.data?.category || (db.categories[0]?.name || 'General Medicine'));
   const [hsn, setHsn] = useState(medModal.data?.hsn || '30049099');
   const [baseUnit, setBaseUnit] = useState(medModal.data?.base_unit || 'Tablet');
   const [tabsPerStrip, setTabsPerStrip] = useState(medModal.data?.tabs_per_strip || 10);
   const [stripsPerBox, setStripsPerBox] = useState(medModal.data?.strips_per_box || 10);
+  const [rackId, setRackId] = useState(medModal.data?.rack_id || 'RACK-A01');
+  const [gstRate, setGstRate] = useState(String(medModal.data?.gst_rate ?? 12));
   const [ptr, setPtr] = useState(medModal.data?.ptr_per_strip || 75);
   const [minStrips, setMinStrips] = useState(
     medModal.data ? Math.round((medModal.data.min_base_qty || 0) / Math.max(1, medModal.data.tabs_per_strip || 1)) : 30
   );
+  const [masters, setMasters] = useState({
+    categories: db.categories || [],
+    packUnits: [
+      { id: 'PKU-1', name: 'Tablet' },
+      { id: 'PKU-2', name: 'Capsule' },
+      { id: 'PKU-3', name: 'Vial' },
+      { id: 'PKU-4', name: 'Syrup' },
+      { id: 'PKU-5', name: 'Drop' },
+      { id: 'PKU-6', name: 'Ointment' },
+      { id: 'PKU-7', name: 'Injection' }
+    ],
+    racks: [{ id: 'RCK-A01', code: 'RACK-A01', label: 'RACK-A01' }],
+    gstSlabs: [
+      { rate: 0, label: '0% (Exempt)' },
+      { rate: 5, label: '5% (Essential Medicine)' },
+      { rate: 12, label: '12% (Standard Pharma)' },
+      { rate: 18, label: '18% (Supplements / Topical)' },
+      { rate: 28, label: '28% (Special Category)' }
+    ]
+  });
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    apiRequest('/inventory/masters')
+      .then(m => {
+        if (!active) return;
+        setMasters(prev => ({
+          categories: Array.isArray(m.categories) ? m.categories : prev.categories,
+          packUnits: Array.isArray(m.packUnits) ? m.packUnits : prev.packUnits,
+          racks: Array.isArray(m.racks) ? m.racks : prev.racks,
+          gstSlabs: Array.isArray(m.gstSlabs) ? m.gstSlabs : prev.gstSlabs
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function deleteMasterOption(kind, opt) {
+    try {
+      if (kind === 'category') {
+        await apiRequest(`/inventory/categories/${encodeURIComponent(opt.id)}`, { method: 'DELETE' });
+        setMasters(prev => {
+          const next = prev.categories.filter(c => c.id !== opt.id);
+          if (category.trim().toLowerCase() === opt.value.trim().toLowerCase()) setCategory(next[0]?.name || '');
+          return { ...prev, categories: next };
+        });
+      } else if (kind === 'packUnit') {
+        await apiRequest(`/inventory/pack-units/${encodeURIComponent(opt.id)}`, { method: 'DELETE' });
+        setMasters(prev => {
+          const next = prev.packUnits.filter(u => u.id !== opt.id);
+          if (baseUnit.trim().toLowerCase() === opt.value.trim().toLowerCase()) setBaseUnit(next[0]?.name || '');
+          return { ...prev, packUnits: next };
+        });
+      } else if (kind === 'rack') {
+        await apiRequest(`/inventory/racks/${encodeURIComponent(opt.id)}`, { method: 'DELETE' });
+        setMasters(prev => {
+          const next = prev.racks.filter(rk => rk.id !== opt.id);
+          if (rackId.trim().toUpperCase() === opt.value.trim().toUpperCase()) setRackId(next[0]?.code || '');
+          return { ...prev, racks: next };
+        });
+      } else if (kind === 'gst') {
+        await apiRequest(`/inventory/gst-slabs/${encodeURIComponent(opt.value)}`, { method: 'DELETE' });
+        setMasters(prev => {
+          const next = prev.gstSlabs.filter(g => String(g.rate) !== String(opt.value));
+          if (Number(gstRate) === Number(opt.value)) setGstRate(next[0] !== undefined ? String(next[0].rate) : '');
+          return { ...prev, gstSlabs: next };
+        });
+      }
+      if (onToast) onToast(`Deleted "${opt.label}".`, 'info', { banner: true });
+    } catch (err) {
+      if (onToast) onToast(err.message || 'Could not delete entry.', 'err');
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!onDelete || !medModal.data || deleting) return;
+    setDeleting(true);
+    try {
+      await onDelete(medModal.data);
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   const safeTabs = Math.max(1, Number(tabsPerStrip) || 1);
   const safeSpb = Math.max(1, Number(stripsPerBox) || 1);
   const medBatches = db.batches.filter(b => b.shop_id === activeShop.shop_id && b.medicine_id === medModal.data?.id);
 
   return (
-    <div className="backdrop" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="backdrop" onClick={e => { if (e.target === e.currentTarget && !confirmDelete) onClose(); }}>
       <div className="modal">
         <div className="modal-head">
           <h3 className="panel-title">{medModal.mode === 'edit' ? 'Edit Medicine' : 'Add New Medicine'}</h3>
@@ -1486,35 +1599,36 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
                 />
               </div>
               <div className="field">
-                <label className="label">Category</label>
-                <input
+                <label className="label">Category *</label>
+                <MasterComboInput
                   name="category"
-                  list="gp-cat-list"
-                  className="input"
-                  defaultValue={medModal.data?.category || (db.categories[0]?.name || 'General Medicine')}
+                  required
+                  maxLength={60}
+                  placeholder="Select or type category"
+                  value={category}
+                  onChange={setCategory}
+                  options={(masters.categories || []).map(c => ({ id: c.id, value: c.name, label: c.name }))}
+                  onDeleteOption={opt => deleteMasterOption('category', opt)}
                 />
-                <datalist id="gp-cat-list">
-                  {(db.categories || []).map(c => <option key={c.id} value={c.name} />)}
-                </datalist>
               </div>
             </div>
             <div className="grid-4">
               <div className="field">
-                <label className="label">Pack Unit</label>
-                <select
+                <label className="label">Pack Unit *</label>
+                <MasterComboInput
                   name="baseUnit"
-                  className="select"
+                  required
+                  maxLength={30}
+                  placeholder="e.g. Tablet, Capsule, Vial"
                   value={baseUnit}
-                  onChange={e => setBaseUnit(e.target.value)}
-                >
-                  <option>Tablet</option>
-                  <option>Capsule</option>
-                  <option>Vial</option>
-                </select>
+                  onChange={setBaseUnit}
+                  options={(masters.packUnits || []).map(u => ({ id: u.id, value: u.name, label: u.name }))}
+                  onDeleteOption={opt => deleteMasterOption('packUnit', opt)}
+                />
               </div>
               <div className="field">
-                <label className="label">{baseUnit}s / Strip</label>
-                  <input
+                <label className="label">{baseUnit || 'Unit'}s / Strip</label>
+                <input
                   name="tabsPerStrip"
                   type="number"
                   min="1"
@@ -1539,13 +1653,24 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
                 />
               </div>
               <div className="field">
-                <label className="label">Rack ID</label>
-                <input name="rackId" required className="input mono" defaultValue={medModal.data?.rack_id || 'RACK-A01'} />
+                <label className="label">Rack ID *</label>
+                <MasterComboInput
+                  name="rackId"
+                  required
+                  maxLength={24}
+                  inputClassName="mono"
+                  placeholder="e.g. RACK-A01"
+                  transformInput={v => v.toUpperCase().replace(/[^A-Z0-9-]/g, '')}
+                  value={rackId}
+                  onChange={setRackId}
+                  options={(masters.racks || []).map(rk => ({ id: rk.id, value: rk.code, label: rk.code }))}
+                  onDeleteOption={opt => deleteMasterOption('rack', opt)}
+                />
               </div>
             </div>
 
             <div className="notice" style={{ padding: '7px 12px', fontSize: 12 }}>
-              Wholesale Pack: <strong>1 Carton = {safeSpb} Strips</strong> ({safeSpb * safeTabs} {baseUnit}s) · PTR: <strong>₹{Number(ptr || 0).toFixed(2)}/Strip</strong>
+              Wholesale Pack: <strong>1 Carton = {safeSpb} Strips</strong> ({safeSpb * safeTabs} {baseUnit || 'Unit'}s) · PTR: <strong>₹{Number(ptr || 0).toFixed(2)}/Strip</strong>
             </div>
 
             <div className="grid-4">
@@ -1563,13 +1688,25 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
                 />
               </div>
               <div className="field">
-                <label className="label">GST %</label>
-                <select name="gstRate" className="select" defaultValue={medModal.data?.gst_rate || 12}>
-                  <option value={0}>0%</option>
-                  <option value={5}>5%</option>
-                  <option value={12}>12%</option>
-                  <option value={18}>18%</option>
-                </select>
+                <label className="label">GST % *</label>
+                <MasterComboInput
+                  name="gstRate"
+                  required
+                  maxLength={6}
+                  inputMode="decimal"
+                  suffix="%"
+                  numericCompare
+                  placeholder="e.g. 12"
+                  transformInput={v => v.replace(/[^0-9.]/g, '')}
+                  value={gstRate}
+                  onChange={setGstRate}
+                  options={(masters.gstSlabs || []).map(g => ({
+                    id: String(g.rate),
+                    value: String(g.rate),
+                    label: g.label || `${g.rate}%`
+                  }))}
+                  onDeleteOption={opt => deleteMasterOption('gst', opt)}
+                />
               </div>
               <div className="field">
                 <label className="label">MRP / Strip (₹)</label>
@@ -1650,12 +1787,65 @@ function MedicineFormModal({ medModal, db, activeShop, onClose, onSubmit, onSwit
               </div>
             )}
           </div>
-          <div className="modal-foot">
-            <button type="button" className="btn btn-glass" onClick={onClose}>Cancel</button>
+          <div className="modal-foot" style={{ justifyContent: medModal.mode === 'edit' ? 'space-between' : 'flex-end' }}>
+            {medModal.mode === 'edit' && (
+              <button
+                type="button"
+                className="btn btn-close-danger"
+                onClick={() => setConfirmDelete(true)}
+              >
+                Delete Medicine
+              </button>
+            )}
             <button type="submit" className="btn btn-primary">Save Medicine</button>
           </div>
         </form>
       </div>
+
+      {confirmDelete && medModal.mode === 'edit' && (
+        <div
+          className="backdrop backdrop--sweet"
+          role="dialog"
+          aria-modal="true"
+          onClick={e => { if (e.target === e.currentTarget && !deleting) setConfirmDelete(false); }}
+        >
+          <div className="sweet-alert-card">
+            <div className="sweet-icon-ring sweet-icon-ring--err">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="3 6 5 6 21 6" />
+                <path d="M19 6l-1 14H6L5 6" />
+                <path d="M10 11v6" />
+                <path d="M14 11v6" />
+                <path d="M9 6V4h6v2" />
+              </svg>
+            </div>
+            <h3 className="sweet-title">Delete Medicine?</h3>
+            <p className="sweet-msg">
+              Are you sure you want to delete &quot;{medModal.data?.name}&quot;? Active stock for this medicine will be removed from Inventory.
+            </p>
+            <div style={{ display: 'flex', gap: 10, width: '100%', marginTop: 4 }}>
+              <button
+                type="button"
+                className="btn btn-glass"
+                style={{ flex: 1 }}
+                disabled={deleting}
+                onClick={() => setConfirmDelete(false)}
+              >
+                No, Keep
+              </button>
+              <button
+                type="button"
+                className="btn btn-close-danger"
+                style={{ flex: 1, justifyContent: 'center' }}
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+              >
+                {deleting ? 'Deleting...' : 'Yes, Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1747,7 +1937,6 @@ function StockBatchModal({ stockModal, db, today, onClose, onSubmit }) {
             </div>
           </div>
           <div className="modal-foot">
-            <button type="button" className="btn btn-glass" onClick={onClose}>Cancel</button>
             <button type="submit" className="btn btn-primary">Save Batch Stock</button>
           </div>
         </form>

@@ -409,7 +409,6 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                 </div>
               </div>
               <div className="modal-foot">
-                <button type="button" className="btn btn-glass" onClick={() => setShowAdd(false)}>Cancel</button>
                 <button type="submit" className="btn btn-primary" disabled={busy}>Create Account</button>
               </div>
             </form>
@@ -566,7 +565,6 @@ export default function UsersManagePage({ db, user, onRefresh, onQueryChange, on
                 )}
               </div>
               <div className="modal-foot">
-                <button type="button" className="btn btn-glass" onClick={() => setEditUser(null)}>Cancel</button>
                 <button type="submit" className="btn btn-primary" disabled={busy}>
                   {busy ? 'Saving...' : 'Save Changes'}
                 </button>

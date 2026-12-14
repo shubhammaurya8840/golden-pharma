@@ -44,14 +44,24 @@ const INDIAN_STATES = [
 ];
 
 const PHARMA_CATEGORIES = [
-  ['CAT-1', 'Pain & Fever'],
-  ['CAT-2', 'Antibiotics'],
-  ['CAT-3', 'Gastric & PPI'],
+  ['CAT-1', 'Analgesics & Fever'],
+  ['CAT-2', 'Antibiotic'],
+  ['CAT-3', 'Gastro & Antacids'],
   ['CAT-4', 'Vitamins & Supplements'],
   ['CAT-5', 'General Medicine'],
   ['CAT-6', 'Cardiac & Diabetic'],
   ['CAT-7', 'Syrup & Drops'],
   ['CAT-8', 'Surgical & First Aid']
+];
+
+const PACK_UNITS = [
+  ['PKU-1', 'Tablet'],
+  ['PKU-2', 'Capsule'],
+  ['PKU-3', 'Vial'],
+  ['PKU-4', 'Syrup'],
+  ['PKU-5', 'Drop'],
+  ['PKU-6', 'Ointment'],
+  ['PKU-7', 'Injection']
 ];
 
 const PHARMA_RACKS = [
@@ -102,38 +112,68 @@ let seedPromise = null;
 export async function ensureSeeded() {
   if (!seedPromise) {
     seedPromise = (async () => {
-      // Always ensure Indian States + Pharma Masters (Categories, Racks, GST Slabs, HSN Codes) exist on existing DBs
+      // Always ensure Indian States + HSN Codes exist on existing DBs
       for (const [code, name, stType] of INDIAN_STATES) {
         await query(
           `INSERT INTO states (code, name, state_type) VALUES ($1, $2, $3) ON CONFLICT (code) DO NOTHING`,
           [code, name, stType]
         );
       }
-      for (const [cid, cname] of PHARMA_CATEGORIES) {
-        const exists = await query('SELECT id FROM medicine_categories WHERE LOWER(TRIM(name)) = LOWER($1) LIMIT 1', [cname]);
-        if (!exists.rows[0]) {
-          await query('INSERT INTO medicine_categories (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING', [cid, cname]);
+      // Deduplicate "Antibiotics" vs "Antibiotic" across categories & medicines once safely
+      await query(
+        `UPDATE medicines SET category = 'Antibiotic'
+         WHERE LOWER(TRIM(category)) IN ('antibiotic', 'antibiotics') AND category <> 'Antibiotic'`
+      );
+      const hasSingularCat = await query("SELECT id FROM medicine_categories WHERE LOWER(TRIM(name)) = 'antibiotic' LIMIT 1");
+      if (hasSingularCat.rows[0]) {
+        await query("DELETE FROM medicine_categories WHERE LOWER(TRIM(name)) = 'antibiotics'");
+      } else {
+        await query("UPDATE medicine_categories SET name = 'Antibiotic' WHERE LOWER(TRIM(name)) = 'antibiotics'");
+      }
+
+      const catCnt = await query('SELECT COUNT(*)::int AS c FROM medicine_categories');
+      if (Number(catCnt.rows[0]?.c || 0) === 0) {
+        for (const [cid, cname] of PHARMA_CATEGORIES) {
+          await query('INSERT INTO medicine_categories (id, name) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING', [cid, cname]);
         }
       }
-      for (const [rid, rcode, rlabel] of PHARMA_RACKS) {
+      const pkuCnt = await query('SELECT COUNT(*)::int AS c FROM pack_unit_master');
+      if (Number(pkuCnt.rows[0]?.c || 0) === 0) {
+        for (const [uid, uname] of PACK_UNITS) {
+          await query('INSERT INTO pack_unit_master (id, name) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING', [uid, uname]);
+        }
         await query(
-          'INSERT INTO rack_master (id, code, label) VALUES ($1, $2, $3) ON CONFLICT (code) DO NOTHING',
-          [rid, rcode, rlabel]
+          `INSERT INTO pack_unit_master (id, name)
+           SELECT 'PKU-' || SUBSTRING(MD5(LOWER(TRIM(base_unit))) FOR 6), TRIM(base_unit)
+           FROM medicines
+           WHERE is_active = TRUE AND TRIM(base_unit) <> ''
+           ON CONFLICT (name) DO NOTHING`
         );
       }
-      // Sync any existing racks from medicines into rack_master safely
-      await query(
-        `INSERT INTO rack_master (id, code, label)
-         SELECT 'RCK-' || SUBSTRING(MD5(UPPER(TRIM(rack_id))) FOR 6), UPPER(TRIM(rack_id)), UPPER(TRIM(rack_id))
-         FROM medicines
-         WHERE TRIM(rack_id) <> ''
-         ON CONFLICT (code) DO NOTHING`
-      );
-      for (const [rate, lbl] of GST_SLABS) {
+      const rackCnt = await query('SELECT COUNT(*)::int AS c FROM rack_master');
+      if (Number(rackCnt.rows[0]?.c || 0) === 0) {
+        for (const [rid, rcode, rlabel] of PHARMA_RACKS) {
+          await query(
+            'INSERT INTO rack_master (id, code, label) VALUES ($1, $2, $3) ON CONFLICT (code) DO NOTHING',
+            [rid, rcode, rlabel]
+          );
+        }
         await query(
-          'INSERT INTO gst_slabs (rate, label) VALUES ($1, $2) ON CONFLICT (rate) DO NOTHING',
-          [rate, lbl]
+          `INSERT INTO rack_master (id, code, label)
+           SELECT 'RCK-' || SUBSTRING(MD5(UPPER(TRIM(rack_id))) FOR 6), UPPER(TRIM(rack_id)), UPPER(TRIM(rack_id))
+           FROM medicines
+           WHERE is_active = TRUE AND TRIM(rack_id) <> ''
+           ON CONFLICT (code) DO NOTHING`
         );
+      }
+      const gstCnt = await query('SELECT COUNT(*)::int AS c FROM gst_slabs');
+      if (Number(gstCnt.rows[0]?.c || 0) === 0) {
+        for (const [rate, lbl] of GST_SLABS) {
+          await query(
+            'INSERT INTO gst_slabs (rate, label) VALUES ($1, $2) ON CONFLICT (rate) DO NOTHING',
+            [rate, lbl]
+          );
+        }
       }
       for (const [hcode, hdesc, hgst] of PHARMA_HSN_MASTER) {
         await query(
@@ -202,20 +242,20 @@ export async function ensureSeeded() {
 
         const categories = [
           ['CAT-1', 'Analgesics & Fever'],
-          ['CAT-2', 'Antibiotics'],
+          ['CAT-2', 'Antibiotic'],
           ['CAT-3', 'Gastro & Antacids'],
           ['CAT-4', 'Vitamins & Supplements'],
           ['CAT-5', 'General Medicine']
         ];
         for (const [cid, cname] of categories) {
-          await client.query('INSERT INTO medicine_categories (id, name) VALUES ($1,$2)', [cid, cname]);
+          await client.query('INSERT INTO medicine_categories (id, name) VALUES ($1,$2) ON CONFLICT (name) DO NOTHING', [cid, cname]);
         }
 
         const medCatMap = {
           'MED-1': 'Analgesics & Fever',
-          'MED-2': 'Antibiotics',
+          'MED-2': 'Antibiotic',
           'MED-3': 'Gastro & Antacids',
-          'MED-4': 'Antibiotics',
+          'MED-4': 'Antibiotic',
           'MED-5': 'Vitamins & Supplements'
         };
 

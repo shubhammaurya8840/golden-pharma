@@ -359,7 +359,13 @@ export async function loadSalesSlice(user, qParams) {
 
   const [medRes, batchRes, freqRes, cntRes, invRes] = await Promise.all([
     query('SELECT * FROM medicines WHERE is_active = TRUE ORDER BY name ASC'),
-    query("SELECT * FROM batches WHERE shop_id = 'SHOP-1' AND (sealed_cartons > 0 OR open_base_qty > 0) ORDER BY expiry_date ASC"),
+    query(
+      `SELECT b.*
+       FROM batches b
+       JOIN medicines m ON m.id = b.medicine_id
+       WHERE b.shop_id = 'SHOP-1' AND m.is_active = TRUE AND (b.sealed_cartons > 0 OR b.open_base_qty > 0)
+       ORDER BY b.expiry_date ASC`
+    ),
     query(
       `SELECT si.medicine_id
        FROM sales_invoice_items si
@@ -442,7 +448,7 @@ export async function loadInventorySlice(user, qParams) {
 
   const countsRes = await query(
     `SELECT
-       (SELECT COUNT(*)::int FROM batches WHERE shop_id = 'SHOP-1' AND (sealed_cartons > 0 OR open_base_qty > 0)) AS batches_cnt,
+       (SELECT COUNT(*)::int FROM batches b JOIN medicines m ON m.id = b.medicine_id WHERE b.shop_id = 'SHOP-1' AND m.is_active = TRUE AND (b.sealed_cartons > 0 OR b.open_base_qty > 0)) AS batches_cnt,
        (SELECT COUNT(*)::int FROM medicines WHERE is_active = TRUE) AS master_cnt,
        (SELECT COUNT(*)::int FROM quarantine_items WHERE shop_id = 'SHOP-1') AS quarantine_cnt,
        (SELECT COUNT(*)::int FROM quarantine_items WHERE shop_id = 'SHOP-1' AND status = 'QUARANTINE') AS qrn_pending_cnt,

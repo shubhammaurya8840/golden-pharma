@@ -72,10 +72,31 @@ async function nextSequentialBatchNo(client, shopId = 'SHOP-1') {
 
 async function ensureCategoryTx(client, rawName) {
   const name = cleanText(rawName || 'General Medicine') || 'General Medicine';
+  if (name.length < 2 || name.length > 60) {
+    throw Object.assign(new Error('Category must be 2-60 characters.'), { status: 400 });
+  }
   const existing = await client.query('SELECT id, name FROM medicine_categories WHERE LOWER(TRIM(name)) = LOWER($1) LIMIT 1', [name]);
-  if (existing.rows[0]) return existing.rows[0].name;
+  if (existing.rows[0]) {
+    await client.query('UPDATE medicine_categories SET is_active = TRUE WHERE id = $1', [existing.rows[0].id]);
+    return existing.rows[0].name;
+  }
   const id = `CAT-${Date.now().toString().slice(-5)}-${crypto.randomBytes(1).toString('hex')}`;
-  await client.query('INSERT INTO medicine_categories (id, name) VALUES ($1,$2) ON CONFLICT (name) DO NOTHING', [id, name]);
+  await client.query('INSERT INTO medicine_categories (id, name, is_active) VALUES ($1,$2,TRUE) ON CONFLICT (name) DO NOTHING', [id, name]);
+  return name;
+}
+
+async function ensurePackUnitTx(client, rawUnit) {
+  const name = cleanText(rawUnit || 'Tablet') || 'Tablet';
+  if (!/^[A-Za-z][A-Za-z0-9\s/-]{1,29}$/.test(name)) {
+    throw Object.assign(new Error('Pack Unit must be 2-30 letters (e.g. Tablet, Capsule, Vial).'), { status: 400 });
+  }
+  const existing = await client.query('SELECT id, name FROM pack_unit_master WHERE LOWER(TRIM(name)) = LOWER($1) LIMIT 1', [name]);
+  if (existing.rows[0]) {
+    await client.query('UPDATE pack_unit_master SET is_active = TRUE WHERE id = $1', [existing.rows[0].id]);
+    return existing.rows[0].name;
+  }
+  const id = `PKU-${Date.now().toString().slice(-5)}-${crypto.randomBytes(1).toString('hex')}`;
+  await client.query('INSERT INTO pack_unit_master (id, name, is_active) VALUES ($1,$2,TRUE) ON CONFLICT (name) DO NOTHING', [id, name]);
   return name;
 }
 
@@ -85,10 +106,31 @@ async function ensureRackTx(client, rawCode) {
     throw Object.assign(new Error('Rack ID must be 2-24 characters (letters, numbers, hyphen).'), { status: 400 });
   }
   const existing = await client.query('SELECT id, code FROM rack_master WHERE LOWER(TRIM(code)) = LOWER($1) LIMIT 1', [code]);
-  if (existing.rows[0]) return existing.rows[0].code;
+  if (existing.rows[0]) {
+    await client.query('UPDATE rack_master SET is_active = TRUE WHERE id = $1', [existing.rows[0].id]);
+    return existing.rows[0].code;
+  }
   const id = `RCK-${Date.now().toString().slice(-5)}-${crypto.randomBytes(1).toString('hex')}`;
-  await client.query('INSERT INTO rack_master (id, code, label) VALUES ($1,$2,$2) ON CONFLICT (code) DO NOTHING', [id, code]);
+  await client.query('INSERT INTO rack_master (id, code, label, is_active) VALUES ($1,$2,$2,TRUE) ON CONFLICT (code) DO NOTHING', [id, code]);
   return code;
+}
+
+async function ensureGstSlabTx(client, rawRate) {
+  const num = Number(String(rawRate ?? '').replace(/%/g, '').trim());
+  if (!Number.isFinite(num) || num < 0 || num > 100) {
+    throw Object.assign(new Error('GST % must be a valid number between 0 and 100.'), { status: 400 });
+  }
+  const cleanRate = round2(num);
+  const existing = await client.query('SELECT rate FROM gst_slabs WHERE rate = $1 LIMIT 1', [cleanRate]);
+  if (existing.rows[0]) {
+    await client.query('UPDATE gst_slabs SET is_active = TRUE WHERE rate = $1', [cleanRate]);
+    return Number(existing.rows[0].rate);
+  }
+  await client.query('INSERT INTO gst_slabs (rate, label, is_active) VALUES ($1,$2,TRUE) ON CONFLICT (rate) DO NOTHING', [
+    cleanRate,
+    `${cleanRate}%`
+  ]);
+  return cleanRate;
 }
 
 // GET /api/v1/inventory — Query-param paginated Inventory view (batches, master, quarantine, ledger)
@@ -285,8 +327,9 @@ inventoryRouter.get('/masters', requireAuth, async (req, res, next) => {
   try {
     const channel = req.user.panel_scope === 'RETAIL' ? 'RETAIL' : 'WHOLESALE';
     const isSuper = req.user.role === 'SUPERADMIN';
-    const [cats, racks, gsts, hsns, sups, meds, nextBatches] = await Promise.all([
-      query('SELECT id, name FROM medicine_categories ORDER BY name ASC'),
+    const [cats, packUnits, racks, gsts, hsns, sups, meds, nextBatches] = await Promise.all([
+      query('SELECT id, name FROM medicine_categories WHERE is_active = TRUE ORDER BY name ASC'),
+      query('SELECT id, name FROM pack_unit_master WHERE is_active = TRUE ORDER BY name ASC'),
       query('SELECT id, code, label FROM rack_master WHERE is_active = TRUE ORDER BY code ASC'),
       query('SELECT rate, label FROM gst_slabs WHERE is_active = TRUE ORDER BY rate ASC'),
       query('SELECT hsn_code, description, gst_rate FROM hsn_master WHERE is_active = TRUE ORDER BY hsn_code ASC'),
@@ -302,6 +345,7 @@ inventoryRouter.get('/masters', requireAuth, async (req, res, next) => {
     ]);
     res.json({
       categories: cats.rows,
+      packUnits: packUnits.rows,
       racks: racks.rows,
       gstSlabs: gsts.rows.map(g => ({ rate: Number(g.rate), label: g.label })),
       hsnCodes: hsns.rows.map(h => ({ ...h, gst_rate: Number(h.gst_rate) })),
@@ -398,10 +442,34 @@ inventoryRouter.post('/racks', requireAuth, requirePermission('edit_inventory'),
   }
 });
 
+// DELETE /api/v1/inventory/racks/:id
+inventoryRouter.delete('/racks/:id', requireAuth, requirePermission('edit_inventory'), async (req, res, next) => {
+  try {
+    const del = await withTx(async client => {
+      const resDel = await client.query('DELETE FROM rack_master WHERE id = $1 RETURNING id, code', [req.params.id]);
+      if (!resDel.rows[0]) throw Object.assign(new Error('Rack ID not found.'), { status: 404 });
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        action_type: 'RACK_DELETED',
+        entity_type: 'Rack',
+        entity_id: resDel.rows[0].id,
+        severity: 'INFO',
+        before_state: resDel.rows[0].code,
+        after_state: 'Deleted',
+        before_json: resDel.rows[0]
+      });
+      return resDel.rows[0];
+    });
+    res.json({ ok: true, deleted: del });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/v1/inventory/categories
 inventoryRouter.get('/categories', requireAuth, async (req, res, next) => {
   try {
-    const r = await query('SELECT id, name FROM medicine_categories ORDER BY name ASC');
+    const r = await query('SELECT id, name FROM medicine_categories WHERE is_active = TRUE ORDER BY name ASC');
     res.json({ categories: r.rows });
   } catch (err) {
     next(err);
@@ -420,7 +488,7 @@ inventoryRouter.post('/categories', requireAuth, requirePermission('edit_invento
     const created = await withTx(async client => {
       const id = `CAT-${Date.now().toString().slice(-5)}`;
       const ins = await client.query(
-        'INSERT INTO medicine_categories (id, name) VALUES ($1,$2) ON CONFLICT (name) DO NOTHING RETURNING id, name',
+        'INSERT INTO medicine_categories (id, name, is_active) VALUES ($1,$2,TRUE) ON CONFLICT (name) DO NOTHING RETURNING id, name',
         [id, name]
       );
       if (!ins.rows[0]) {
@@ -444,13 +512,175 @@ inventoryRouter.post('/categories', requireAuth, requirePermission('edit_invento
   }
 });
 
+// DELETE /api/v1/inventory/categories/:id
+inventoryRouter.delete('/categories/:id', requireAuth, requirePermission('edit_inventory'), async (req, res, next) => {
+  try {
+    const del = await withTx(async client => {
+      const resDel = await client.query('DELETE FROM medicine_categories WHERE id = $1 RETURNING id, name', [req.params.id]);
+      if (!resDel.rows[0]) throw Object.assign(new Error('Category not found.'), { status: 404 });
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        action_type: 'CATEGORY_DELETED',
+        entity_type: 'Category',
+        entity_id: resDel.rows[0].id,
+        severity: 'INFO',
+        before_state: resDel.rows[0].name,
+        after_state: 'Deleted',
+        before_json: resDel.rows[0]
+      });
+      return resDel.rows[0];
+    });
+    res.json({ ok: true, deleted: del });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET / POST / DELETE /api/v1/inventory/pack-units
+inventoryRouter.get('/pack-units', requireAuth, async (req, res, next) => {
+  try {
+    const r = await query('SELECT id, name FROM pack_unit_master WHERE is_active = TRUE ORDER BY name ASC');
+    res.json({ packUnits: r.rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+inventoryRouter.post('/pack-units', requireAuth, requirePermission('edit_inventory'), async (req, res, next) => {
+  try {
+    const name = cleanText(req.body?.name);
+    if (!/^[A-Za-z][A-Za-z0-9\s/-]{1,29}$/.test(name)) {
+      return res.status(400).json({ error: 'Pack Unit must be 2-30 letters (e.g. Tablet, Capsule, Vial).' });
+    }
+    const dup = await query('SELECT id FROM pack_unit_master WHERE LOWER(TRIM(name)) = LOWER($1) LIMIT 1', [name]);
+    if (dup.rows[0]) {
+      return res.status(409).json({ error: `Pack Unit "${name}" already exists.` });
+    }
+    const created = await withTx(async client => {
+      const id = `PKU-${Date.now().toString().slice(-5)}-${crypto.randomBytes(1).toString('hex')}`;
+      const ins = await client.query(
+        'INSERT INTO pack_unit_master (id, name, is_active) VALUES ($1,$2,TRUE) RETURNING id, name',
+        [id, name]
+      );
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        action_type: 'PACK_UNIT_ADDED',
+        entity_type: 'PackUnit',
+        entity_id: id,
+        severity: 'INFO',
+        before_state: 'None',
+        after_state: name,
+        after_json: ins.rows[0]
+      });
+      return ins.rows[0];
+    });
+    res.status(201).json({ packUnit: created });
+  } catch (err) {
+    next(err);
+  }
+});
+
+inventoryRouter.delete('/pack-units/:id', requireAuth, requirePermission('edit_inventory'), async (req, res, next) => {
+  try {
+    const del = await withTx(async client => {
+      const resDel = await client.query('DELETE FROM pack_unit_master WHERE id = $1 RETURNING id, name', [req.params.id]);
+      if (!resDel.rows[0]) throw Object.assign(new Error('Pack Unit not found.'), { status: 404 });
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        action_type: 'PACK_UNIT_DELETED',
+        entity_type: 'PackUnit',
+        entity_id: resDel.rows[0].id,
+        severity: 'INFO',
+        before_state: resDel.rows[0].name,
+        after_state: 'Deleted',
+        before_json: resDel.rows[0]
+      });
+      return resDel.rows[0];
+    });
+    res.json({ ok: true, deleted: del });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET / POST / DELETE /api/v1/inventory/gst-slabs
+inventoryRouter.get('/gst-slabs', requireAuth, async (req, res, next) => {
+  try {
+    const r = await query('SELECT rate, label FROM gst_slabs WHERE is_active = TRUE ORDER BY rate ASC');
+    res.json({ gstSlabs: r.rows.map(g => ({ rate: Number(g.rate), label: g.label })) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+inventoryRouter.post('/gst-slabs', requireAuth, requirePermission('edit_inventory'), async (req, res, next) => {
+  try {
+    const num = Number(String(req.body?.rate ?? '').replace(/%/g, '').trim());
+    if (!Number.isFinite(num) || num < 0 || num > 100) {
+      return res.status(400).json({ error: 'GST % must be a valid number between 0 and 100.' });
+    }
+    const cleanRate = round2(num);
+    const dup = await query('SELECT rate FROM gst_slabs WHERE rate = $1 LIMIT 1', [cleanRate]);
+    if (dup.rows[0]) {
+      return res.status(409).json({ error: `GST ${cleanRate}% already exists.` });
+    }
+    const label = cleanText(req.body?.label || '') || `${cleanRate}%`;
+    const created = await withTx(async client => {
+      const ins = await client.query(
+        'INSERT INTO gst_slabs (rate, label, is_active) VALUES ($1,$2,TRUE) RETURNING rate, label',
+        [cleanRate, label]
+      );
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        action_type: 'GST_SLAB_ADDED',
+        entity_type: 'GstSlab',
+        entity_id: String(cleanRate),
+        severity: 'INFO',
+        before_state: 'None',
+        after_state: label,
+        after_json: ins.rows[0]
+      });
+      return { rate: Number(ins.rows[0].rate), label: ins.rows[0].label };
+    });
+    res.status(201).json({ gstSlab: created });
+  } catch (err) {
+    next(err);
+  }
+});
+
+inventoryRouter.delete('/gst-slabs/:rate', requireAuth, requirePermission('edit_inventory'), async (req, res, next) => {
+  try {
+    const num = Number(String(req.params.rate || '').replace(/%/g, '').trim());
+    if (!Number.isFinite(num)) return res.status(400).json({ error: 'Invalid GST rate.' });
+    const cleanRate = round2(num);
+    const del = await withTx(async client => {
+      const resDel = await client.query('DELETE FROM gst_slabs WHERE rate = $1 RETURNING rate, label', [cleanRate]);
+      if (!resDel.rows[0]) throw Object.assign(new Error(`GST ${cleanRate}% not found.`), { status: 404 });
+      await writeAuditAndNotify(client, {
+        user: req.user,
+        action_type: 'GST_SLAB_DELETED',
+        entity_type: 'GstSlab',
+        entity_id: String(cleanRate),
+        severity: 'INFO',
+        before_state: resDel.rows[0].label,
+        after_state: 'Deleted',
+        before_json: resDel.rows[0]
+      });
+      return { rate: Number(resDel.rows[0].rate), label: resDel.rows[0].label };
+    });
+    res.json({ ok: true, deleted: del });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/v1/inventory/catalog — Centralized catalog for both Wholesale & Retail panels (isolated cost fields)
 inventoryRouter.get('/catalog', requireAuth, async (req, res, next) => {
   try {
     const [cats, meds, batches] = await Promise.all([
-      query('SELECT id, name FROM medicine_categories ORDER BY name ASC'),
+      query('SELECT id, name FROM medicine_categories WHERE is_active = TRUE ORDER BY name ASC'),
       query('SELECT * FROM medicines WHERE is_active = TRUE ORDER BY name ASC'),
-      query('SELECT * FROM batches ORDER BY expiry_date ASC')
+      query('SELECT b.* FROM batches b JOIN medicines m ON m.id = b.medicine_id WHERE m.is_active = TRUE ORDER BY b.expiry_date ASC')
     ]);
     res.json({
       categories: cats.rows,
@@ -472,12 +702,12 @@ inventoryRouter.get('/batches', requireAuth, async (req, res, next) => {
   try {
     const { shop_id = 'SHOP-1', medicine_id, only_valid } = req.query;
     const params = [shop_id];
-    let sql = 'SELECT * FROM batches WHERE shop_id = $1';
+    let sql = 'SELECT b.* FROM batches b JOIN medicines m ON m.id = b.medicine_id WHERE b.shop_id = $1 AND m.is_active = TRUE';
     if (medicine_id) {
       params.push(medicine_id);
-      sql += ` AND medicine_id = $${params.length}`;
+      sql += ` AND b.medicine_id = $${params.length}`;
     }
-    sql += ' ORDER BY expiry_date ASC';
+    sql += ' ORDER BY b.expiry_date ASC';
     const r = await query(sql, params);
     let rows = r.rows.map(b => sanitizeBatchForUser(b, req.user));
     if (only_valid === 'true') {
@@ -589,7 +819,9 @@ inventoryRouter.post(
           throw Object.assign(new Error(`Medicine "${dupMed.rows[0].name}" already exists in Inventory Master.`), { status: 409 });
         }
         const cat = await ensureCategoryTx(client, p.category);
+        const unit = await ensurePackUnitTx(client, p.base_unit);
         const rack = await ensureRackTx(client, p.rack_id);
+        const gstRate = await ensureGstSlabTx(client, p.gst_rate ?? 12);
         const id = `MED-${Date.now().toString().slice(-5)}-${crypto.randomBytes(1).toString('hex')}`;
         const ins = await client.query(
           `INSERT INTO medicines (id, name, brand, category, base_unit, tabs_per_strip, strips_per_box, rack_id, hsn, gst_rate, barcode, mrp_per_strip, ptr_per_strip, min_base_qty)
@@ -600,12 +832,12 @@ inventoryRouter.post(
             name,
             brand,
             cat,
-            p.base_unit || 'Tablet',
+            unit,
             Math.max(1, Number(p.tabs_per_strip) || 10),
             Math.max(1, Number(p.strips_per_box) || 10),
             rack,
             hsn,
-            Number(p.gst_rate ?? 12),
+            gstRate,
             String(p.barcode || `GP-${Math.floor(1000 + Math.random() * 9000)}`).trim(),
             round2(mrp),
             round2(ptr),
@@ -712,9 +944,6 @@ inventoryRouter.post(
         const sup = supRes.rows[0];
         if (!sup) throw Object.assign(new Error('Selected supplier not found.'), { status: 404 });
 
-        const slabRes = await client.query('SELECT rate FROM gst_slabs WHERE is_active = TRUE');
-        const validRates = new Set(slabRes.rows.map(r => Number(r.rate)));
-
         const shopRes = await client.query("SELECT state_code FROM shops WHERE shop_id = 'SHOP-1'");
         const shopStateCode = shopRes.rows[0]?.state_code || '09';
         const gstType = sup.state_code !== shopStateCode ? 'IGST' : 'CGST+SGST';
@@ -741,13 +970,10 @@ inventoryRouter.post(
             );
           }
 
-          const gstRate = Number(it.gst_rate ?? 12);
-          if (!validRates.has(gstRate)) {
-            throw Object.assign(new Error(`Invalid GST rate (${gstRate}%) for ${name}. Pick a rate from GST Master.`), { status: 400 });
-          }
-
           const category = await ensureCategoryTx(client, it.category);
+          const baseUnit = await ensurePackUnitTx(client, it.base_unit);
           const rackId = await ensureRackTx(client, it.rack_id);
+          const gstRate = await ensureGstSlabTx(client, it.gst_rate ?? 12);
           const tps = Math.max(1, Math.floor(Number(it.tabs_per_strip) || 10));
           const spb = Math.max(1, Math.floor(Number(it.strips_per_box) || 10));
           const mrp = round2(Number(it.mrp_per_strip) || 0);
@@ -765,7 +991,7 @@ inventoryRouter.post(
             `INSERT INTO medicines (id, name, brand, category, base_unit, tabs_per_strip, strips_per_box, rack_id, hsn, gst_rate, barcode, mrp_per_strip, ptr_per_strip, min_base_qty)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
              RETURNING *`,
-            [medId, name, cleanText(it.brand), category, it.base_unit || 'Tablet', tps, spb, rackId, String(it.hsn).trim(), gstRate, barcode, mrp, ptr, minStrips * tps]
+            [medId, name, cleanText(it.brand), category, baseUnit, tps, spb, rackId, String(it.hsn).trim(), gstRate, barcode, mrp, ptr, minStrips * tps]
           );
           const med = medIns.rows[0];
 
@@ -887,7 +1113,7 @@ inventoryRouter.post(
       }
 
       const batch = await withTx(async client => {
-        const medRes = await client.query('SELECT * FROM medicines WHERE id = $1', [medId]);
+        const medRes = await client.query('SELECT * FROM medicines WHERE id = $1 AND is_active = TRUE', [medId]);
         const med = medRes.rows[0];
         if (!med) throw Object.assign(new Error('Medicine not found.'), { status: 404 });
 
@@ -943,7 +1169,7 @@ inventoryRouter.put(
     try {
       const p = req.body || {};
       const med = await withTx(async client => {
-        const curRes = await client.query('SELECT * FROM medicines WHERE id = $1 FOR UPDATE', [req.params.id]);
+        const curRes = await client.query('SELECT * FROM medicines WHERE id = $1 AND is_active = TRUE FOR UPDATE', [req.params.id]);
         const cur = curRes.rows[0];
         if (!cur) throw Object.assign(new Error('Medicine not found.'), { status: 404 });
 
@@ -964,7 +1190,9 @@ inventoryRouter.put(
           throw Object.assign(new Error(`Medicine "${dupMed.rows[0].name}" already exists in Master.`), { status: 409 });
         }
         const cat = await ensureCategoryTx(client, p.category || cur.category);
+        const unit = await ensurePackUnitTx(client, p.base_unit || cur.base_unit);
         const rack = await ensureRackTx(client, p.rack_id || cur.rack_id);
+        const gstRate = await ensureGstSlabTx(client, p.gst_rate ?? cur.gst_rate);
 
         const upd = await client.query(
           `UPDATE medicines
@@ -977,12 +1205,12 @@ inventoryRouter.put(
             nextName,
             nextBrand,
             cat,
-            p.base_unit || cur.base_unit,
+            unit,
             Math.max(1, Number(p.tabs_per_strip) || cur.tabs_per_strip),
             Math.max(1, Number(p.strips_per_box) || cur.strips_per_box),
             rack,
             nextHsn,
-            Number(p.gst_rate ?? cur.gst_rate),
+            gstRate,
             String(p.barcode ?? cur.barcode).trim(),
             round2(Number(p.mrp_per_strip ?? cur.mrp_per_strip)),
             round2(Number(p.ptr_per_strip ?? cur.ptr_per_strip)),
@@ -1005,6 +1233,58 @@ inventoryRouter.put(
         return after;
       });
       res.json({ medicine: med });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// DELETE /api/v1/inventory/medicines/:id — Delete medicine (hard if unreferenced, archive safely if referenced by bills)
+inventoryRouter.delete(
+  '/medicines/:id',
+  requireAuth,
+  requirePermission('edit_inventory'),
+  requirePanel('WHOLESALE', 'ALL'),
+  async (req, res, next) => {
+    try {
+      const result = await withTx(async client => {
+        const curRes = await client.query('SELECT * FROM medicines WHERE id = $1 AND is_active = TRUE FOR UPDATE', [req.params.id]);
+        const cur = curRes.rows[0];
+        if (!cur) throw Object.assign(new Error('Medicine not found.'), { status: 404 });
+
+        const refCheck = await client.query(
+          `SELECT
+             (SELECT COUNT(*)::int FROM sales_invoice_items WHERE medicine_id = $1) AS sales_cnt,
+             (SELECT COUNT(*)::int FROM purchase_items WHERE medicine_id = $1) AS pur_cnt,
+             (SELECT COUNT(*)::int FROM stock_ledger WHERE batch_id IN (SELECT id FROM batches WHERE medicine_id = $1)) AS led_cnt`,
+          [cur.id]
+        );
+        const { sales_cnt, pur_cnt, led_cnt } = refCheck.rows[0];
+        const hasRefs = Number(sales_cnt) > 0 || Number(pur_cnt) > 0 || Number(led_cnt) > 0;
+
+        if (!hasRefs) {
+          await client.query('DELETE FROM batches WHERE medicine_id = $1', [cur.id]);
+          await client.query('DELETE FROM medicines WHERE id = $1', [cur.id]);
+        } else {
+          await client.query('UPDATE batches SET sealed_cartons = 0, open_base_qty = 0, updated_at = NOW() WHERE medicine_id = $1', [cur.id]);
+          await client.query('UPDATE medicines SET is_active = FALSE, updated_at = NOW() WHERE id = $1', [cur.id]);
+        }
+
+        await writeAuditAndNotify(client, {
+          user: req.user,
+          action_type: 'MEDICINE_DELETED',
+          entity_type: 'Medicine',
+          entity_id: cur.id,
+          severity: 'CRITICAL',
+          before_state: `${cur.name} (${cur.brand}, Rack ${cur.rack_id})`,
+          after_state: 'Deleted from active Inventory Master',
+          before_json: cur,
+          after_json: { id: cur.id, deleted: true, mode: hasRefs ? 'archived' : 'removed' }
+        });
+
+        return { id: cur.id, name: cur.name, mode: hasRefs ? 'archived' : 'removed' };
+      });
+      res.json({ ok: true, ...result });
     } catch (err) {
       next(err);
     }

@@ -114,12 +114,17 @@ button {
    LIQUID GLASS SURFACES
    ========================================================================== */
 .glass-panel {
+  position: relative;
+  z-index: 1;
   background: var(--glass-bg);
   backdrop-filter: blur(26px) saturate(180%);
   -webkit-backdrop-filter: blur(26px) saturate(180%);
   border: 1px solid var(--glass-border);
   box-shadow: var(--specular), var(--shadow-glass);
   border-radius: var(--r-lg);
+}
+.glass-panel:focus-within {
+  z-index: 30;
 }
 
 .glass-well {
@@ -1572,4 +1577,133 @@ input[type='password']::-ms-clear {
   color: var(--ink-3);
   padding: 0 4px;
 }
+
+/* Master Combobox with inline red delete button */
+.master-combo {
+  position: relative;
+  width: 100%;
+}
+.master-combo-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.master-combo-input {
+  padding-right: 34px !important;
+}
+.master-combo-input.has-suffix {
+  padding-right: 52px !important;
+}
+.master-combo-suffix {
+  position: absolute;
+  right: 30px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.master-combo-arrow {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.master-combo-arrow:hover {
+  background: rgba(15, 118, 110, 0.09);
+  color: var(--accent);
+}
+.master-combo.is-open .master-combo-arrow svg {
+  transform: rotate(180deg);
+}
+.master-combo-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 65;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(15, 118, 110, 0.22);
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.14);
+}
+.master-combo-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--ink);
+  transition: background 0.12s ease;
+}
+.master-combo-item:hover {
+  background: rgba(15, 118, 110, 0.08);
+}
+.master-combo-item.is-selected {
+  background: rgba(15, 118, 110, 0.15);
+  font-weight: 600;
+  color: var(--accent);
+}
+.master-combo-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+.master-opt-del {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid rgba(220, 38, 38, 0.24);
+  background: rgba(254, 226, 226, 0.72);
+  color: #dc2626;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+.master-opt-del:hover {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+.master-opt-del:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+.master-combo-empty,
+.master-combo-new-hint {
+  padding: 7px 10px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.master-combo-new-hint {
+  border-top: 1px solid var(--line-subtle);
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+.master-combo-new-hint:hover {
+  background: rgba(15, 118, 110, 0.08);
+}
+
 

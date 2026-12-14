@@ -10,6 +10,7 @@ import {
   validateMedicineName
 } from '../utils/validation';
 import { CrossDeleteButton } from './ActionIcons';
+import MasterComboInput from './MasterComboInput';
 
 function createEmptyRow(today, defaults = {}) {
   return {
@@ -17,13 +18,13 @@ function createEmptyRow(today, defaults = {}) {
     name: '',
     brand: '',
     category: defaults.category || 'General Medicine',
-    base_unit: 'Tablet',
+    base_unit: defaults.base_unit || 'Tablet',
     tabs_per_strip: 10,
     strips_per_box: 10,
     rack_id: defaults.rack_id || 'RACK-A01',
     hsn: '30049099',
     hsnHint: '',
-    gst_rate: 12,
+    gst_rate: '12',
     mrp_per_strip: 100,
     ptr_per_strip: 75,
     purchase_rate_per_strip: 60,
@@ -31,13 +32,19 @@ function createEmptyRow(today, defaults = {}) {
     cartons: 1,
     strips: 0,
     expiry_date: addDays(today, 365),
-    min_strips: 30,
-    addingNewCategory: false,
-    newCategoryDraft: '',
-    addingNewRack: false,
-    newRackDraft: ''
+    min_strips: 30
   };
 }
+
+const DEFAULT_PACK_UNITS = [
+  { id: 'PKU-1', name: 'Tablet' },
+  { id: 'PKU-2', name: 'Capsule' },
+  { id: 'PKU-3', name: 'Vial' },
+  { id: 'PKU-4', name: 'Syrup' },
+  { id: 'PKU-5', name: 'Drop' },
+  { id: 'PKU-6', name: 'Ointment' },
+  { id: 'PKU-7', name: 'Injection' }
+];
 
 export default function AddMedicineIntakePage({
   db,
@@ -51,13 +58,14 @@ export default function AddMedicineIntakePage({
   const today = getTodayStr();
   const [masters, setMasters] = useState({
     categories: db.categories || [],
+    packUnits: DEFAULT_PACK_UNITS,
     racks: [{ id: 'RCK-A01', code: 'RACK-A01', label: 'RACK-A01' }],
     gstSlabs: [
       { rate: 0, label: '0% (Exempt)' },
-      { rate: 5, label: '5% (Essential)' },
-      { rate: 12, label: '12% (Standard)' },
-      { rate: 18, label: '18% (OTC / Supplements)' },
-      { rate: 28, label: '28% (Special)' }
+      { rate: 5, label: '5% (Essential Medicine)' },
+      { rate: 12, label: '12% (Standard Pharma)' },
+      { rate: 18, label: '18% (Supplements / Topical)' },
+      { rate: 28, label: '28% (Special Category)' }
     ],
     suppliers: (db.parties || []).filter(p => p.type === 'Supplier'),
     existingMedicines: (db.medicines || []).map(m => ({ id: m.id, name: m.name })),
@@ -77,9 +85,10 @@ export default function AddMedicineIntakePage({
     try {
       const m = await apiRequest('/inventory/masters');
       setMasters(prev => ({
-        categories: m.categories?.length ? m.categories : prev.categories,
-        racks: m.racks?.length ? m.racks : prev.racks,
-        gstSlabs: m.gstSlabs?.length ? m.gstSlabs : prev.gstSlabs,
+        categories: Array.isArray(m.categories) ? m.categories : prev.categories,
+        packUnits: Array.isArray(m.packUnits) ? m.packUnits : prev.packUnits,
+        racks: Array.isArray(m.racks) ? m.racks : prev.racks,
+        gstSlabs: Array.isArray(m.gstSlabs) ? m.gstSlabs : prev.gstSlabs,
         suppliers: m.suppliers || prev.suppliers,
         existingMedicines: m.existingMedicines || prev.existingMedicines,
         nextBatchNo: m.nextBatchNo || prev.nextBatchNo
@@ -127,8 +136,9 @@ export default function AddMedicineIntakePage({
 
   function addMoreMedicineRow() {
     const firstCat = masters.categories[0]?.name || 'General Medicine';
+    const firstUnit = masters.packUnits[0]?.name || 'Tablet';
     const firstRack = masters.racks[0]?.code || 'RACK-A01';
-    setRows(prev => [...prev, createEmptyRow(today, { category: firstCat, rack_id: firstRack })]);
+    setRows(prev => [...prev, createEmptyRow(today, { category: firstCat, base_unit: firstUnit, rack_id: firstRack })]);
   }
 
   function removeRow(idx) {
@@ -149,7 +159,7 @@ export default function AddMedicineIntakePage({
               i === idx && r.hsn === hsn
                 ? {
                     ...r,
-                    gst_rate: Number(res.gst_rate),
+                    gst_rate: String(Number(res.gst_rate)),
                     hsnHint: `Auto-filled ${res.gst_rate}% GST (${res.description})`
                   }
                 : r
@@ -159,7 +169,7 @@ export default function AddMedicineIntakePage({
           setRows(prev =>
             prev.map((r, i) =>
               i === idx && r.hsn === hsn
-                ? { ...r, hsnHint: 'Not in HSN Master — choose GST% manually' }
+                ? { ...r, hsnHint: 'Not in HSN table — enter GST% manually' }
                 : r
             )
           );
@@ -168,51 +178,48 @@ export default function AddMedicineIntakePage({
     }, 180);
   }
 
-  async function saveQuickMasterCategory(idx) {
-    const draft = rows[idx]?.newCategoryDraft.trim().replace(/\s+/g, ' ');
-    if (!draft || draft.length < 2) {
-      return onToast('Enter valid category name (min 2 chars).', 'err');
-    }
-    const existing = masters.categories.find(c => c.name.toLowerCase() === draft.toLowerCase());
-    if (existing) {
-      updateRow(idx, { category: existing.name, addingNewCategory: false, newCategoryDraft: '' });
-      return onToast(`Category "${existing.name}" already exists — selected it.`, 'info');
-    }
+  async function deleteMasterOption(kind, opt) {
     try {
-      const res = await apiRequest('/inventory/categories', { method: 'POST', body: JSON.stringify({ name: draft }) });
-      const created = res.category;
-      setMasters(prev => ({
-        ...prev,
-        categories: [...prev.categories, created].sort((a, b) => a.name.localeCompare(b.name))
-      }));
-      updateRow(idx, { category: created.name, addingNewCategory: false, newCategoryDraft: '' });
-      onToast(`Added category "${created.name}".`, 'ok');
+      if (kind === 'category') {
+        await apiRequest(`/inventory/categories/${encodeURIComponent(opt.id)}`, { method: 'DELETE' });
+        setMasters(prev => {
+          const next = prev.categories.filter(c => c.id !== opt.id);
+          setRows(rs =>
+            rs.map(r => (r.category.trim().toLowerCase() === opt.value.trim().toLowerCase() ? { ...r, category: next[0]?.name || '' } : r))
+          );
+          return { ...prev, categories: next };
+        });
+      } else if (kind === 'packUnit') {
+        await apiRequest(`/inventory/pack-units/${encodeURIComponent(opt.id)}`, { method: 'DELETE' });
+        setMasters(prev => {
+          const next = prev.packUnits.filter(u => u.id !== opt.id);
+          setRows(rs =>
+            rs.map(r => (r.base_unit.trim().toLowerCase() === opt.value.trim().toLowerCase() ? { ...r, base_unit: next[0]?.name || '' } : r))
+          );
+          return { ...prev, packUnits: next };
+        });
+      } else if (kind === 'rack') {
+        await apiRequest(`/inventory/racks/${encodeURIComponent(opt.id)}`, { method: 'DELETE' });
+        setMasters(prev => {
+          const next = prev.racks.filter(rk => rk.id !== opt.id);
+          setRows(rs =>
+            rs.map(r => (r.rack_id.trim().toUpperCase() === opt.value.trim().toUpperCase() ? { ...r, rack_id: next[0]?.code || '' } : r))
+          );
+          return { ...prev, racks: next };
+        });
+      } else if (kind === 'gst') {
+        await apiRequest(`/inventory/gst-slabs/${encodeURIComponent(opt.value)}`, { method: 'DELETE' });
+        setMasters(prev => {
+          const next = prev.gstSlabs.filter(g => String(g.rate) !== String(opt.value));
+          setRows(rs =>
+            rs.map(r => (Number(r.gst_rate) === Number(opt.value) ? { ...r, gst_rate: next[0] !== undefined ? String(next[0].rate) : '' } : r))
+          );
+          return { ...prev, gstSlabs: next };
+        });
+      }
+      onToast(`Deleted "${opt.label}".`, 'info', { banner: true });
     } catch (err) {
-      onToast(err.message, 'err');
-    }
-  }
-
-  async function saveQuickMasterRack(idx) {
-    const draft = String(rows[idx]?.newRackDraft || '').trim().toUpperCase().replace(/\s+/g, '-');
-    if (!/^[A-Z0-9-]{2,24}$/.test(draft)) {
-      return onToast('Rack ID must be 2-24 chars (letters, numbers, hyphen).', 'err');
-    }
-    const existing = masters.racks.find(r => r.code.toLowerCase() === draft.toLowerCase());
-    if (existing) {
-      updateRow(idx, { rack_id: existing.code, addingNewRack: false, newRackDraft: '' });
-      return onToast(`Rack "${existing.code}" already exists — selected it.`, 'info');
-    }
-    try {
-      const res = await apiRequest('/inventory/racks', { method: 'POST', body: JSON.stringify({ code: draft }) });
-      const created = res.rack;
-      setMasters(prev => ({
-        ...prev,
-        racks: [...prev.racks, created].sort((a, b) => a.code.localeCompare(b.code))
-      }));
-      updateRow(idx, { rack_id: created.code, addingNewRack: false, newRackDraft: '' });
-      onToast(`Added rack "${created.code}".`, 'ok');
-    } catch (err) {
-      onToast(err.message, 'err');
+      onToast(err.message || 'Could not delete entry.', 'err');
     }
   }
 
@@ -260,10 +267,20 @@ export default function AddMedicineIntakePage({
       const label = `Medicine #${i + 1}`;
       const cleanName = r.name.trim().replace(/\s+/g, ' ');
       const cleanBrand = r.brand.trim().replace(/\s+/g, ' ');
+      const cleanCategory = r.category.trim().replace(/\s+/g, ' ');
+      const cleanUnit = r.base_unit.trim().replace(/\s+/g, ' ');
+      const cleanRack = r.rack_id.trim().toUpperCase().replace(/\s+/g, '-');
+      const gstNum = Number(String(r.gst_rate ?? '').trim());
       const err =
         validateMedicineName(cleanName) ||
         getRowDuplicateError(i, cleanName) ||
         validateBusinessName(cleanBrand, `${label} Brand`) ||
+        (cleanCategory.length < 2 ? `${label}: Enter Category (min 2 chars).` : '') ||
+        (!/^[A-Za-z][A-Za-z0-9\s/-]{1,29}$/.test(cleanUnit) ? `${label}: Pack Unit must be 2-30 letters.` : '') ||
+        (!/^[A-Z0-9-]{2,24}$/.test(cleanRack) ? `${label}: Rack ID must be 2-24 chars.` : '') ||
+        (!Number.isFinite(gstNum) || gstNum < 0 || gstNum > 100 || String(r.gst_rate).trim() === ''
+          ? `${label}: GST % must be 0 to 100.`
+          : '') ||
         validateHsn(r.hsn);
       if (err) return onToast(`${label}: ${err}`, 'err');
       const qtyStrips = computedSummary.mapped[i]?.rowStrips || 0;
@@ -297,11 +314,11 @@ export default function AddMedicineIntakePage({
         items: rows.map(r => ({
           name: r.name.trim().replace(/\s+/g, ' '),
           brand: r.brand.trim().replace(/\s+/g, ' '),
-          category: r.category,
-          base_unit: r.base_unit,
+          category: r.category.trim().replace(/\s+/g, ' '),
+          base_unit: r.base_unit.trim().replace(/\s+/g, ' '),
           tabs_per_strip: Math.max(1, Number(r.tabs_per_strip) || 10),
           strips_per_box: Math.max(1, Number(r.strips_per_box) || 10),
-          rack_id: r.rack_id,
+          rack_id: r.rack_id.trim().toUpperCase().replace(/\s+/g, '-'),
           hsn: r.hsn,
           gst_rate: Number(r.gst_rate ?? 12),
           mrp_per_strip: round2(Number(r.mrp_per_strip) || 0),
@@ -331,7 +348,7 @@ export default function AddMedicineIntakePage({
         <div>
           <h2 className="panel-title">Add Medicines &amp; Stock (Supplier Intake)</h2>
           <div className="cell-sub">
-            Select supplier, add one or more medicines with master dropdowns, preview auto-batches, and confirm.
+            Select supplier, add one or more medicines, preview batches, and confirm.
           </div>
         </div>
         <button type="button" className="btn btn-glass btn--sm" onClick={onBack}>
@@ -405,12 +422,9 @@ export default function AddMedicineIntakePage({
               <div key={r.key} className="glass-panel panel-pad stack-sm">
                 <div className="toolbar">
                   <strong style={{ fontSize: 13.5 }}>Medicine #{idx + 1}</strong>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span className="badge badge--accent mono">Batch ID: Auto Sequential</span>
-                    {rows.length > 1 && (
-                      <CrossDeleteButton onClick={() => removeRow(idx)} title="Remove medicine card" />
-                    )}
-                  </div>
+                  {rows.length > 1 && (
+                    <CrossDeleteButton onClick={() => removeRow(idx)} title="Remove medicine card" />
+                  )}
                 </div>
 
                 <div className="grid-3">
@@ -440,51 +454,34 @@ export default function AddMedicineIntakePage({
                     />
                   </div>
                   <div>
-                    <label className="label">Category (Master) *</label>
-                    {!r.addingNewCategory ? (
-                      <select
-                        className="select"
-                        value={r.category}
-                        onChange={e => {
-                          if (e.target.value === '__NEW__') {
-                            updateRow(idx, { addingNewCategory: true, newCategoryDraft: '' });
-                          } else {
-                            updateRow(idx, { category: e.target.value });
-                          }
-                        }}
-                      >
-                        {masters.categories.map(c => (
-                          <option key={c.id} value={c.name}>{c.name}</option>
-                        ))}
-                        <option value="__NEW__">+ Add New Category...</option>
-                      </select>
-                    ) : (
-                      <div style={{ display: 'flex', gap: 4 }}>
-                        <input
-                          type="text"
-                          className="input input--sm"
-                          placeholder="New category"
-                          value={r.newCategoryDraft}
-                          onChange={e => updateRow(idx, { newCategoryDraft: e.target.value })}
-                        />
-                        <button type="button" className="btn btn-primary btn--xs" onClick={() => saveQuickMasterCategory(idx)}>Add</button>
-                        <button type="button" className="btn btn-glass btn--xs" onClick={() => updateRow(idx, { addingNewCategory: false })}>Cancel</button>
-                      </div>
-                    )}
+                    <label className="label">Category *</label>
+                    <MasterComboInput
+                      required
+                      maxLength={60}
+                      placeholder="Select or type category"
+                      value={r.category}
+                      onChange={val => updateRow(idx, { category: val })}
+                      options={(masters.categories || []).map(c => ({ id: c.id, value: c.name, label: c.name }))}
+                      onDeleteOption={opt => deleteMasterOption('category', opt)}
+                    />
                   </div>
                 </div>
 
                 <div className="grid-4">
                   <div>
-                    <label className="label">Pack Unit</label>
-                    <select className="select" value={r.base_unit} onChange={e => updateRow(idx, { base_unit: e.target.value })}>
-                      <option>Tablet</option>
-                      <option>Capsule</option>
-                      <option>Vial</option>
-                    </select>
+                    <label className="label">Pack Unit *</label>
+                    <MasterComboInput
+                      required
+                      maxLength={30}
+                      placeholder="e.g. Tablet, Capsule, Vial"
+                      value={r.base_unit}
+                      onChange={val => updateRow(idx, { base_unit: val })}
+                      options={(masters.packUnits || []).map(u => ({ id: u.id, value: u.name, label: u.name }))}
+                      onDeleteOption={opt => deleteMasterOption('packUnit', opt)}
+                    />
                   </div>
                   <div>
-                    <label className="label">{r.base_unit}s / Strip</label>
+                    <label className="label">{r.base_unit || 'Unit'}s / Strip</label>
                     <input
                       type="number"
                       min="1"
@@ -508,37 +505,18 @@ export default function AddMedicineIntakePage({
                     />
                   </div>
                   <div>
-                    <label className="label">Rack ID (Master) *</label>
-                    {!r.addingNewRack ? (
-                      <select
-                        className="select mono"
-                        value={r.rack_id}
-                        onChange={e => {
-                          if (e.target.value === '__NEW__') {
-                            updateRow(idx, { addingNewRack: true, newRackDraft: 'RACK-' });
-                          } else {
-                            updateRow(idx, { rack_id: e.target.value });
-                          }
-                        }}
-                      >
-                        {masters.racks.map(rk => (
-                          <option key={rk.id} value={rk.code}>{rk.code}</option>
-                        ))}
-                        <option value="__NEW__">+ Add New Rack...</option>
-                      </select>
-                    ) : (
-                      <div style={{ display: 'flex', gap: 4 }}>
-                        <input
-                          type="text"
-                          className="input input--sm mono"
-                          placeholder="e.g. RACK-E01"
-                          value={r.newRackDraft}
-                          onChange={e => updateRow(idx, { newRackDraft: e.target.value.toUpperCase() })}
-                        />
-                        <button type="button" className="btn btn-primary btn--xs" onClick={() => saveQuickMasterRack(idx)}>Add</button>
-                        <button type="button" className="btn btn-glass btn--xs" onClick={() => updateRow(idx, { addingNewRack: false })}>Cancel</button>
-                      </div>
-                    )}
+                    <label className="label">Rack ID *</label>
+                    <MasterComboInput
+                      required
+                      maxLength={24}
+                      inputClassName="mono"
+                      placeholder="e.g. RACK-A01"
+                      transformInput={v => v.toUpperCase().replace(/[^A-Z0-9-]/g, '')}
+                      value={r.rack_id}
+                      onChange={val => updateRow(idx, { rack_id: val })}
+                      options={(masters.racks || []).map(rk => ({ id: rk.id, value: rk.code, label: rk.code }))}
+                      onDeleteOption={opt => deleteMasterOption('rack', opt)}
+                    />
                   </div>
                 </div>
 
@@ -558,16 +536,24 @@ export default function AddMedicineIntakePage({
                     {r.hsnHint && <div className="cell-sub" style={{ fontSize: 10.5, marginTop: 2 }}>{r.hsnHint}</div>}
                   </div>
                   <div>
-                    <label className="label">GST % (Master) *</label>
-                    <select
-                      className="select"
-                      value={Number(r.gst_rate)}
-                      onChange={e => updateRow(idx, { gst_rate: Number(e.target.value) })}
-                    >
-                      {masters.gstSlabs.map(g => (
-                        <option key={g.rate} value={g.rate}>{g.label}</option>
-                      ))}
-                    </select>
+                    <label className="label">GST % *</label>
+                    <MasterComboInput
+                      required
+                      maxLength={6}
+                      inputMode="decimal"
+                      suffix="%"
+                      numericCompare
+                      placeholder="e.g. 12"
+                      transformInput={v => v.replace(/[^0-9.]/g, '')}
+                      value={r.gst_rate}
+                      onChange={val => updateRow(idx, { gst_rate: val })}
+                      options={(masters.gstSlabs || []).map(g => ({
+                        id: String(g.rate),
+                        value: String(g.rate),
+                        label: g.label || `${g.rate}%`
+                      }))}
+                      onDeleteOption={opt => deleteMasterOption('gst', opt)}
+                    />
                   </div>
                   <div>
                     <label className="label">MRP / Strip (₹) *</label>

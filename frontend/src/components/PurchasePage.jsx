@@ -681,7 +681,6 @@ export default function PurchasePage({
               <textarea className="textarea mono" rows={6} value={csvText} onChange={e => setCsvText(e.target.value)} />
             </div>
             <div className="modal-foot">
-              <button type="button" className="btn btn-glass" onClick={() => setShowCsvModal(false)}>Cancel</button>
               <button type="button" className="btn btn-primary" onClick={importCsvRows}>Load Rows into Purchase</button>
             </div>
           </div>
